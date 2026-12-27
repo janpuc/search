@@ -274,8 +274,8 @@ priv fn enrich_sources_with_pages(mut sources: Vec<AiSource>) -> (u64, u64) need
         if reqs.len() >= 3u64 { break }
         if is_readable_page_url(sources[i].url) {
             let r0 = http.ClientRequest.get(sources[i].url.clone())
-                .with_timeout(http.ClientTimeout { connect_ms: 550u64, headers_ms: 850u64, total_ms: 1100u64, idle_ms: 800u64 })
-                .with_max_response_bytes(131_072u64)
+                .with_timeout(http.ClientTimeout { connect_ms: 550u64, headers_ms: 900u64, total_ms: 1200u64, idle_ms: 800u64 })
+                .with_max_response_bytes(524_288u64)
             let r1 = (move r0).with_header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:134.0) Gecko/20100101 Firefox/134.0") ?? http.ClientRequest.get(sources[i].url.clone())
             let r2 = (move r1).with_header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9") ?? http.ClientRequest.get(sources[i].url.clone())
             reqs.push(move r2)
@@ -357,7 +357,7 @@ priv fn build_openai_payload(job: AiJob, sources: [AiSource], sys_prompt: str) -
     let out = std.bytes.Bytes.with_capacity(8192u64)
     out.push_str("{\"model\":")
     push_json_str(mut out, job.profile.model)
-    out.push_str(",\"stream\":true,\"temperature\":${format_f64_clean(job.profile.temperature)},\"max_tokens\":${job.profile.max_tokens},\"messages\":[{\"role\":\"system\",\"content\":")
+    out.push_str(",\"stream\":true,\"max_tokens\":${job.profile.max_tokens},\"messages\":[{\"role\":\"system\",\"content\":")
     push_json_str(mut out, sys_prompt)
     out.push_str("},{\"role\":\"user\",\"content\":")
     push_json_str(mut out, build_user_context(job, sources))
@@ -377,7 +377,7 @@ priv fn build_anthropic_payload(job: AiJob, sources: [AiSource], sys_prompt: str
     let out = std.bytes.Bytes.with_capacity(8192u64)
     out.push_str("{\"model\":")
     push_json_str(mut out, job.profile.model)
-    out.push_str(",\"stream\":true,\"max_tokens\":${job.profile.max_tokens},\"temperature\":${format_f64_clean(job.profile.temperature)},\"system\":")
+    out.push_str(",\"stream\":true,\"max_tokens\":${job.profile.max_tokens},\"system\":")
     push_json_str(mut out, sys_prompt)
     out.push_str(",\"messages\":[{\"role\":\"user\",\"content\":")
     push_json_str(mut out, build_user_context(job, sources))
