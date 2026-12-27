@@ -153,44 +153,66 @@ priv fn finish_and_wake(hub: std.sync.Shared<std.sync.Mutex<AiHub>>, wake: http.
     wake.wake()
 }
 
-/// Strip noisy HTML containers (`<script>`, `<style>`, `<nav>`, `<header>`, `<footer>`, `<svg>`, `<noscript>`)
+priv fn bytes_match_at(hay: [u8], pos: u64, needle: [u8]) -> bool {
+    if pos + needle.len > hay.len { return false }
+    for k in 0u64..needle.len {
+        if hay[pos + k] != needle[k] { return false }
+    }
+    true
+}
+
+priv fn bytes_find_from(hay: [u8], from: u64, needle: [u8]) -> Option<u64> {
+    if needle.len == 0u64 || from + needle.len > hay.len { return .None }
+    let limit = hay.len - needle.len
+    let p = from
+    while p <= limit {
+        if hay[p] == needle[0] && bytes_match_at(hay, p, needle) {
+            return .Some(p)
+        }
+        p += 1u64
+    }
+    .None
+}
+
+/// Strip noisy HTML containers (`<script>`, `<style>`, `<nav>`, `<footer>`, `<svg>`, `<noscript>`)
 /// and extract clean readable prose up to `max_chars` for deep AI grounding.
+/// Operates strictly on byte slices so multi-byte UTF-8 text (Polish, emoji, CJK) can never trap.
 pub fn extract_page_prose(html: str, max_chars: u64) -> str {
     let lo = lower_ascii(html)
-    let len = html.len()
+    let bytes = std.bytes.of_str(html)
+    let lo_bytes = std.bytes.of_str(lo)
+    let len = std.num.min(bytes.len(), lo_bytes.len())
     let out = std.bytes.Bytes.with_capacity(std.num.min(max_chars + 128u64, 4096u64))
     let i: u64 = 0u64
     let in_tag = false
     let prev_space = true
 
-    // Prefer starting from `<main` or `<article` or `<body` when present to skip head/nav boilerplate
-    if try { lo.find("<main")? } is .Ok(m) {
+    // Prefer starting from `<main`, `<article`, or `<body` when present to skip head/nav boilerplate
+    if bytes_find_from(lo_bytes.view_of(), 0u64, std.bytes.of_str("<main").view_of()) is .Some(m) {
         i = m
-    } else if try { lo.find("<article")? } is .Ok(a) {
+    } else if bytes_find_from(lo_bytes.view_of(), 0u64, std.bytes.of_str("<article").view_of()) is .Some(a) {
         i = a
-    } else if try { lo.find("<body")? } is .Ok(b) {
+    } else if bytes_find_from(lo_bytes.view_of(), 0u64, std.bytes.of_str("<body").view_of()) is .Some(b) {
         i = b
     }
 
-    let bytes = std.bytes.of_str(html)
+    let lv = lo_bytes.view_of()
     while i < len && out.len() < max_chars {
         let c = bytes[i]
         if c == '<' {
-            // Check for noisy block tags to skip completely
-            let rem_lo = lo[i..std.num.min(i + 16u64, len)]
             let skip_end = ""
-            if rem_lo.starts_with("<script") { skip_end = "</script>" }
-            else if rem_lo.starts_with("<style") { skip_end = "</style>" }
-            else if rem_lo.starts_with("<noscript") { skip_end = "</noscript>" }
-            else if rem_lo.starts_with("<svg") { skip_end = "</svg>" }
-            else if rem_lo.starts_with("<nav") { skip_end = "</nav>" }
-            else if rem_lo.starts_with("<footer") { skip_end = "</footer>" }
-            else if rem_lo.starts_with("<!--") { skip_end = "-->" }
+            if bytes_match_at(lv, i, std.bytes.of_str("<script").view_of()) { skip_end = "</script>" }
+            else if bytes_match_at(lv, i, std.bytes.of_str("<style").view_of()) { skip_end = "</style>" }
+            else if bytes_match_at(lv, i, std.bytes.of_str("<noscript").view_of()) { skip_end = "</noscript>" }
+            else if bytes_match_at(lv, i, std.bytes.of_str("<svg").view_of()) { skip_end = "</svg>" }
+            else if bytes_match_at(lv, i, std.bytes.of_str("<nav").view_of()) { skip_end = "</nav>" }
+            else if bytes_match_at(lv, i, std.bytes.of_str("<footer").view_of()) { skip_end = "</footer>" }
+            else if bytes_match_at(lv, i, std.bytes.of_str("<!--").view_of()) { skip_end = "-->" }
 
             if !skip_end.is_empty() {
-                match try { lo.find_from(skip_end, i + 4u64)? } {
-                    .Ok(end_p) => { i = end_p + skip_end.len(); continue }
-                    .Err(_) => break
+                match bytes_find_from(lv, i + 4u64, std.bytes.of_str(skip_end).view_of()) {
+                    .Some(end_p) => { i = end_p + skip_end.len(); continue }
+                    .None => break
                 }
             }
             in_tag = true
@@ -218,7 +240,14 @@ pub fn extract_page_prose(html: str, max_chars: u64) -> str {
         i += 1u64
     }
 
-    let raw = out.to_str() ?? ""
+    // Trim any incomplete trailing UTF-8 sequence if `max_chars` cut mid-codepoint
+    let valid_len = out.len()
+    let ov = out.view_of()
+    while valid_len > 0u64 {
+        if try { std.text.from_utf8_slice(ov[0u64..valid_len])? } is .Ok(_) { break }
+        valid_len -= 1u64
+    }
+    let raw = try { std.text.from_utf8_slice(ov[0u64..valid_len])? } catch { _ => "" }
     truncate_utf8(html_unescape(raw).trim(), max_chars)
 }
 
