@@ -25,7 +25,7 @@ priv fn push_doc_head(mut b: std.bytes.Bytes, title: str, theme: str, instance_n
     b.push_str("<link rel=\"search\" type=\"application/opensearchdescription+xml\" title=\"")
     push_html_escaped(mut b, instance_name)
     b.push_str("\" href=\"/opensearch.xml\">")
-    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css?v=0.3.0\" fetchpriority=\"high\">")
+    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css?v=0.3.2\" fetchpriority=\"high\">")
     b.push_str("<script>try{var t=localStorage.getItem('search_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>")
     b.push_str("</head><body><div id=\"load-bar\" class=\"load-bar\"></div>")
 }
@@ -129,7 +129,7 @@ priv fn push_modals(mut b: std.bytes.Bytes) {
     // Lightbox
     b.push_str("<div id=\"lightbox\" class=\"lightbox\"><img id=\"lb-img\" alt=\"\"><div class=\"lightbox-bar\"><span id=\"lb-title\"></span><a id=\"lb-page\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Page</a><a id=\"lb-raw\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Image</a></div></div>")
 
-    b.push_str("<script src=\"/static/app.js?v=0.3.0\" defer></script></body></html>")
+    b.push_str("<script src=\"/static/app.js?v=0.3.2\" defer></script></body></html>")
 }
 
 /// Serene, uncluttered home page.
