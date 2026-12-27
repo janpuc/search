@@ -1230,15 +1230,6 @@ pub const APP_JS: str = r##"(() => {
     window.addEventListener("popstate", (e) => {
       if (e.state) navigate(e.state, false);
     });
-
-    // Hydrate initial page: either already server-rendered (cached!) or fetch immediately into skeletons
-    if (window.__INITIAL_DATA__) {
-      const initKey = cacheKey(curState);
-      tabCache.set(initKey, window.__INITIAL_DATA__);
-      renderResultsPayload(window.__INITIAL_DATA__, curState);
-    } else if (curState.q) {
-      navigate(curState, false);
-    }
   }
 
   // ---------- Search clear button + Autocomplete ----------
@@ -1676,7 +1667,7 @@ pub const APP_JS: str = r##"(() => {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || ("llm-" + Date.now());
     await fetch("/api/llm", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, name, provider, base_url, api_key, model, temperature: 0.2, max_tokens: 900, system_prompt: "" })
+      body: JSON.stringify({ id, name, provider, base_url, api_key, model, temperature: 0.25, max_tokens: 1400, system_prompt: "" })
     });
     e.target.reset();
     await loadSettingsData();
@@ -1720,5 +1711,16 @@ pub const APP_JS: str = r##"(() => {
   });
   $("#close-stats")?.addEventListener("click", () => stModal?.classList.remove("open"));
   stModal?.addEventListener("click", (e) => { if (e.target === stModal) stModal.classList.remove("open"); });
+
+  // ---------- Initial Hydration (runs last so every const/let/handler is initialized) ----------
+  if (curState) {
+    if (window.__INITIAL_DATA__) {
+      const initKey = cacheKey(curState);
+      tabCache.set(initKey, window.__INITIAL_DATA__);
+      renderResultsPayload(window.__INITIAL_DATA__, curState);
+    } else if (curState.q) {
+      navigate(curState, false);
+    }
+  }
 })();
 "##
