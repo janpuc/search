@@ -1,0 +1,397 @@
+/// Persistent SQLite (`bsqlite`) store for Kagi Shield domain rules, Lenses, Bangs, LLM profiles, and Settings.
+/// Falls back cleanly to in-memory state when `data_dir` is empty (e.g. unit tests or ephemeral dev).
+namespace search
+
+pub struct Store {
+    pub db_path: str
+    pub settings: AppSettings
+    pub rules: Vec<DomainRule>
+    pub lenses: Vec<Lens>
+    pub custom_bangs: Vec<Bang>
+    pub llm_profiles: Vec<LlmProfile>
+}
+
+priv fn val_text(v: view bsqlite.OwnedVal) -> str {
+    match v {
+        bsqlite.OwnedVal.Text(b) => std.text.from_utf8_slice(b.view_of()) ?? ""
+        bsqlite.OwnedVal.Int(n) => "$n"
+        _ => ""
+    }
+}
+
+priv fn open_db(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS domain_rules (pattern TEXT PRIMARY KEY, action TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS lenses (id TEXT PRIMARY KEY, payload TEXT NOT NULL);")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS custom_bangs (trigger TEXT PRIMARY KEY, payload TEXT NOT NULL);")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS llm_profiles (id TEXT PRIMARY KEY, payload TEXT NOT NULL);")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS favicons (domain TEXT PRIMARY KEY, content_type TEXT NOT NULL, body BLOB NOT NULL, updated_s INTEGER NOT NULL);")?
+    db
+}
+
+pub fn Store.open(cfg: BootConfig) -> Store needs { std.sys.Fs, std.sys.Stdio } {
+    let st = Store {
+        db_path: if cfg.data_dir.is_empty() { "" } else { std.path.join(cfg.data_dir, "search.db") },
+        settings: default_settings(cfg),
+        rules: default_domain_rules(),
+        lenses: default_lenses(),
+        custom_bangs: [],
+        llm_profiles: default_llm_profiles(cfg),
+    }
+    if st.db_path.is_empty() {
+        return st
+    }
+    try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+
+        // Load settings if saved
+        let srows = db.query("SELECT v FROM kv WHERE k = 'settings';")?
+        if srows.len() > 0u64 {
+            if srows.cell(0u64, 0u64) is .Some(v) {
+                let raw = val_text(v)
+                if try { std.json.decode<AppSettings>(raw)? } is .Ok(loaded) {
+                    st.settings = loaded
+                    // Env overrides if persisted values are empty
+                    if st.settings.reranker_url.is_empty() && !cfg.reranker_url.is_empty() {
+                        st.settings.reranker_url = cfg.reranker_url.clone()
+                    }
+                    if st.settings.brave_api_key.is_empty() && !cfg.brave_api_key.is_empty() {
+                        st.settings.brave_api_key = cfg.brave_api_key.clone()
+                    }
+                }
+            }
+        }
+
+        // Load domain rules (seed defaults on first run)
+        let rrows = db.query("SELECT pattern, action, note FROM domain_rules ORDER BY pattern;")?
+        if rrows.len() > 0u64 {
+            let loaded_rules: Vec<DomainRule> = []
+            for i in 0u64..rrows.len() {
+                let pat = match rrows.cell(i, 0u64) { .Some(v) => val_text(v), .None => "" }
+                let act = match rrows.cell(i, 1u64) { .Some(v) => val_text(v), .None => "normal" }
+                let note = match rrows.cell(i, 2u64) { .Some(v) => val_text(v), .None => "" }
+                if !pat.is_empty() {
+                    loaded_rules.push(DomainRule { pattern: pat, action: act, note })
+                }
+            }
+            st.rules = move loaded_rules
+        } else {
+            for r in st.rules {
+                let _ = db.exec_params(
+                    "INSERT OR REPLACE INTO domain_rules (pattern, action, note) VALUES (?, ?, ?);",
+                    [
+                        bsqlite.OwnedVal.Text(std.bytes.of_str(r.pattern)),
+                        bsqlite.OwnedVal.Text(std.bytes.of_str(r.action)),
+                        bsqlite.OwnedVal.Text(std.bytes.of_str(r.note)),
+                    ],
+                ) ?? 0i64
+            }
+        }
+
+        // Load custom lenses (merge after built-ins)
+        let lrows = db.query("SELECT payload FROM lenses ORDER BY id;")?
+        for i in 0u64..lrows.len() {
+            if lrows.cell(i, 0u64) is .Some(v) {
+                if try { std.json.decode<Lens>(val_text(v))? } is .Ok(lens) {
+                    upsert_lens_vec(mut st.lenses, move lens)
+                }
+            }
+        }
+
+        // Load custom bangs
+        let brows = db.query("SELECT payload FROM custom_bangs ORDER BY trigger;")?
+        for i in 0u64..brows.len() {
+            if brows.cell(i, 0u64) is .Some(v) {
+                if try { std.json.decode<Bang>(val_text(v))? } is .Ok(b) {
+                    st.custom_bangs.push(move b)
+                }
+            }
+        }
+
+        // Load LLM profiles (seed defaults if empty; refresh env key on default if empty)
+        let prows = db.query("SELECT payload FROM llm_profiles ORDER BY id;")?
+        if prows.len() > 0u64 {
+            let loaded_profiles: Vec<LlmProfile> = []
+            for i in 0u64..prows.len() {
+                if prows.cell(i, 0u64) is .Some(v) {
+                    if try { std.json.decode<LlmProfile>(val_text(v))? } is .Ok(p) {
+                        if p.api_key.is_empty() && !cfg.llm_api_key.is_empty() && p.base_url.contains("agentgateway") {
+                            p.api_key = cfg.llm_api_key.clone()
+                        }
+                        loaded_profiles.push(move p)
+                    }
+                }
+            }
+            if loaded_profiles.len() > 0u64 {
+                st.llm_profiles = move loaded_profiles
+            }
+        } else {
+            for p in st.llm_profiles {
+                let enc = std.json.encode(p)
+                let _ = db.exec_params(
+                    "INSERT OR REPLACE INTO llm_profiles (id, payload) VALUES (?, ?);",
+                    [
+                        bsqlite.OwnedVal.Text(std.bytes.of_str(p.id)),
+                        bsqlite.OwnedVal.Text(std.bytes.of_str(enc)),
+                    ],
+                ) ?? 0i64
+            }
+        }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("search: sqlite open warning (${st.db_path}): $e (continuing in-memory)")
+            st.db_path = ""
+        }
+    }
+    st
+}
+
+priv fn upsert_lens_vec(mut xs: Vec<Lens>, move lens: Lens) {
+    for i in 0u64..xs.len() {
+        if xs[i].id == lens.id {
+            xs[i] = move lens
+            return
+        }
+    }
+    xs.push(move lens)
+}
+
+pub fn Store.save_settings(mut st: Store, s: AppSettings) needs { std.sys.Fs } {
+    st.settings = s.clone()
+    if st.db_path.is_empty() { return }
+    let encoded = std.json.encode(st.settings)
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec_params(
+            "INSERT OR REPLACE INTO kv (k, v) VALUES ('settings', ?);",
+            [bsqlite.OwnedVal.Text(std.bytes.of_str(encoded))],
+        )?
+    } catch { _ => () }
+}
+
+pub fn Store.set_domain_rule(mut st: Store, pattern: str, action: str, note: str) needs { std.sys.Fs } {
+    let clean_pat = lower_ascii(pattern.trim())
+    if clean_pat.is_empty() { return }
+    let clean_act = DomainAction.from_str(action).as_str()
+    // Remove existing
+    let next: Vec<DomainRule> = []
+    for r in st.rules {
+        if lower_ascii(r.pattern) != clean_pat {
+            next.push(r.clone())
+        }
+    }
+    if clean_act != "normal" {
+        next.push(DomainRule { pattern: clean_pat.clone(), action: clean_act.clone(), note: note.clone() })
+    }
+    st.rules = move next
+    if st.db_path.is_empty() { return }
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        if clean_act == "normal" {
+            let _ = db.exec_params(
+                "DELETE FROM domain_rules WHERE pattern = ?;",
+                [bsqlite.OwnedVal.Text(std.bytes.of_str(clean_pat))],
+            )?
+        } else {
+            let _ = db.exec_params(
+                "INSERT OR REPLACE INTO domain_rules (pattern, action, note) VALUES (?, ?, ?);",
+                [
+                    bsqlite.OwnedVal.Text(std.bytes.of_str(clean_pat)),
+                    bsqlite.OwnedVal.Text(std.bytes.of_str(clean_act)),
+                    bsqlite.OwnedVal.Text(std.bytes.of_str(note)),
+                ],
+            )?
+        }
+    } catch { _ => () }
+}
+
+pub fn Store.upsert_llm_profile(mut st: Store, profile: LlmProfile) needs { std.sys.Fs } {
+    let found = false
+    for i in 0u64..st.llm_profiles.len() {
+        if st.llm_profiles[i].id == profile.id {
+            st.llm_profiles[i] = profile.clone()
+            found = true
+            break
+        }
+    }
+    if !found { st.llm_profiles.push(profile.clone()) }
+    if st.db_path.is_empty() { return }
+    let enc = std.json.encode(profile)
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec_params(
+            "INSERT OR REPLACE INTO llm_profiles (id, payload) VALUES (?, ?);",
+            [
+                bsqlite.OwnedVal.Text(std.bytes.of_str(profile.id)),
+                bsqlite.OwnedVal.Text(std.bytes.of_str(enc)),
+            ],
+        )?
+    } catch { _ => () }
+}
+
+pub fn Store.delete_llm_profile(mut st: Store, id: str) needs { std.sys.Fs } {
+    let next: Vec<LlmProfile> = []
+    for p in st.llm_profiles {
+        if p.id != id { next.push(p.clone()) }
+    }
+    st.llm_profiles = move next
+    if st.db_path.is_empty() { return }
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec_params(
+            "DELETE FROM llm_profiles WHERE id = ?;",
+            [bsqlite.OwnedVal.Text(std.bytes.of_str(id))],
+        )?
+    } catch { _ => () }
+}
+
+pub fn Store.upsert_lens(mut st: Store, lens: Lens) needs { std.sys.Fs } {
+    upsert_lens_vec(mut st.lenses, lens.clone())
+    if st.db_path.is_empty() { return }
+    let enc = std.json.encode(lens)
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec_params(
+            "INSERT OR REPLACE INTO lenses (id, payload) VALUES (?, ?);",
+            [
+                bsqlite.OwnedVal.Text(std.bytes.of_str(lens.id)),
+                bsqlite.OwnedVal.Text(std.bytes.of_str(enc)),
+            ],
+        )?
+    } catch { _ => () }
+}
+
+pub fn Store.delete_lens(mut st: Store, id: str) needs { std.sys.Fs } {
+    let next: Vec<Lens> = []
+    for l in st.lenses {
+        if l.id != id || l.builtin { next.push(l.clone()) }
+    }
+    st.lenses = move next
+    if st.db_path.is_empty() { return }
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec_params(
+            "DELETE FROM lenses WHERE id = ?;",
+            [bsqlite.OwnedVal.Text(std.bytes.of_str(id))],
+        )?
+    } catch { _ => () }
+}
+
+pub fn Store.upsert_bang(mut st: Store, bang: Bang) needs { std.sys.Fs } {
+    let clean = lower_ascii(bang.trigger.trim())
+    if clean.is_empty() { return }
+    let b = Bang { trigger: clean.clone(), name: bang.name.clone(), url_template: bang.url_template.clone(), category: bang.category.clone(), builtin: false }
+    let found = false
+    for i in 0u64..st.custom_bangs.len() {
+        if st.custom_bangs[i].trigger == clean {
+            st.custom_bangs[i] = b.clone()
+            found = true
+            break
+        }
+    }
+    if !found { st.custom_bangs.push(b.clone()) }
+    if st.db_path.is_empty() { return }
+    let enc = std.json.encode(b)
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec_params(
+            "INSERT OR REPLACE INTO custom_bangs (trigger, payload) VALUES (?, ?);",
+            [
+                bsqlite.OwnedVal.Text(std.bytes.of_str(clean)),
+                bsqlite.OwnedVal.Text(std.bytes.of_str(enc)),
+            ],
+        )?
+    } catch { _ => () }
+}
+
+pub fn Store.delete_bang(mut st: Store, trigger: str) needs { std.sys.Fs } {
+    let clean = lower_ascii(trigger.trim())
+    let next: Vec<Bang> = []
+    for b in st.custom_bangs {
+        if b.trigger != clean { next.push(b.clone()) }
+    }
+    st.custom_bangs = move next
+    if st.db_path.is_empty() { return }
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec_params(
+            "DELETE FROM custom_bangs WHERE trigger = ?;",
+            [bsqlite.OwnedVal.Text(std.bytes.of_str(clean))],
+        )?
+    } catch { _ => () }
+}
+
+pub fn Store.active_llm(st: Store) -> Option<LlmProfile> {
+    for p in st.llm_profiles {
+        if p.id == st.settings.active_llm_id {
+            return .Some(p.clone())
+        }
+    }
+    if st.llm_profiles.len() > 0u64 {
+        return .Some(st.llm_profiles[0u64].clone())
+    }
+    .None
+}
+
+pub fn Store.find_lens(st: Store, id: str) -> Option<Lens> {
+    if id.is_empty() { return .None }
+    for l in st.lenses {
+        if l.id == id { return .Some(l.clone()) }
+    }
+    .None
+}
+
+pub fn Store.load_favicon_db(st: Store, domain: str, now_s: i64) -> Option<(str, Vec<u8>)> needs { std.sys.Fs } {
+    if st.db_path.is_empty() { return .None }
+    try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let rows = db.query_params(
+            "SELECT content_type, body, updated_s FROM favicons WHERE domain = ?;",
+            [bsqlite.OwnedVal.Text(std.bytes.of_str(domain))],
+        )?
+        if rows.len() == 0u64 { return .None }
+        let updated_s: i64 = match rows.cell(0u64, 2u64) {
+            .Some(bsqlite.OwnedVal.Int(n)) => n
+            _ => 0i64
+        }
+        if now_s - updated_s > 604800i64 { return .None }
+        let ct = match rows.cell(0u64, 0u64) {
+            .Some(v) => val_text(v)
+            .None => "image/x-icon"
+        }
+        let body: Vec<u8> = match rows.cell(0u64, 1u64) {
+            .Some(bsqlite.OwnedVal.Blob(b)) => b.clone()
+            _ => []
+        }
+        if body.len() > 0u64 { .Some((ct, body)) } else { .None }
+    } catch { _ => .None }
+}
+
+pub fn Store.save_favicon_db(st: Store, domain: str, content_type: str, body: Vec<u8>, now_s: i64) needs { std.sys.Fs } {
+    if st.db_path.is_empty() || body.len() == 0u64 || body.len() > 65536u64 { return }
+    let _ = try {
+        let db = open_db(st.db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec_params(
+            "INSERT OR REPLACE INTO favicons (domain, content_type, body, updated_s) VALUES (?, ?, ?, ?);",
+            [
+                bsqlite.OwnedVal.Text(std.bytes.of_str(domain)),
+                bsqlite.OwnedVal.Text(std.bytes.of_str(content_type)),
+                bsqlite.OwnedVal.Blob(body.clone()),
+                bsqlite.OwnedVal.Int(now_s),
+            ],
+        )?
+    } catch { _ => () }
+}

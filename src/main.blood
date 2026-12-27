@@ -1,0 +1,163 @@
+/// Entry point for `search` — fast Kagi-inspired metasearch engine with streaming AI Overview in Blood.
+namespace search
+
+priv const USAGE: str = "usage: search [--host 0.0.0.0] [--port 8080] [--data-dir /data] [--public-url https://search.janpuc.com]\nenv: SEARCH_PORT, SEARCH_HOST, SEARCH_PUBLIC_URL, SEARCH_DATA_DIR, SEARCH_SECRET, SEARCH_LLM_BASE_URL, SEARCH_LLM_API_KEY, SEARCH_LLM_MODEL, SEARCH_LLM_PROVIDER, SEARCH_LLM_MODE, SEARCH_RERANKER_URL, SEARCH_RERANKER_ENABLED, SEARCH_BRAVE_API_KEY"
+
+priv fn bind_addr_of(host: str) -> u32 {
+    if host == "0.0.0.0" || host == "::" || host == "*" { http.ANY_ADDR } else { http.LOOPBACK }
+}
+
+priv fn ai_worker_loop(
+    ch: std.sync.Channel<AiJob>,
+    hub: std.sync.Shared<std.sync.Mutex<AiHub>>,
+    wake: http.ServerHandle,
+) needs { http.Client } {
+    loop {
+        match try { ch.recv()? } {
+            .Ok(job) => run_ai_job(job, hub, wake)
+            .Err(_) => break
+        }
+    }
+}
+
+priv fn serve(cfg: BootConfig) needs { std.sys.Host, std.tasks.Tasks, http.Client } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    let now_s = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let st_init = Store.open(cfg)
+    let store = std.sync.Shared.new_mutex<Store>(move st_init)
+    let cache = std.sync.Shared.new_mutex<CacheStore>(CacheStore.new(cfg.cache_max_entries, cfg.cache_ttl_s))
+    let stats = std.sync.Shared.new_mutex<StatsRegistry>(StatsRegistry.new(now_s))
+    let ai_hub = std.sync.Shared.new_mutex<AiHub>(AiHub.new())
+    let ai_ch = std.sync.Channel.new<AiJob>(64u64)
+    defer std.sync.Channel.release<AiJob>(move ai_ch)
+    let ai_sink = ai_ch.sink()
+
+    let state = AppState {
+        cfg: cfg.clone(),
+        store: move store,
+        cache: move cache,
+        stats: move stats,
+        ai_hub: move ai_hub,
+        ai_sink: move ai_sink,
+    }
+    defer AppState.release(move state)
+
+    let worker_state = state.share()
+    defer AppState.release(move worker_state)
+
+    let stop = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer { stop.close() ?? () }
+
+    let max_w = http.WorkerPool.max_workers()
+    let n_workers = std.num.min(cfg.workers, max_w)
+    let pool = http.WorkerPool.new(http.WorkerConfig {
+        offload: http.OffloadOptions { max_in_flight: 128u64 },
+        workers: n_workers,
+    })?
+    defer http.WorkerPool.release(move pool)
+
+    let (srv, handle) = http.BoundServer.bind(http.ServerConfig {
+        addr: bind_addr_of(cfg.host),
+        port: cfg.port,
+        config: http.Config { max_body: 2_097_152u64 },
+        drain_ms: 3000u64,
+    })?
+    defer handle.release()
+
+    let pool_run = pool.share()
+    defer http.WorkerPool.release(move pool_run)
+    let listen_port = handle.port()
+    std.sys.Stdio.eprintln("search: listening on http://${cfg.host}:$listen_port (workers=$n_workers, ai_workers=${cfg.ai_workers}, data_dir='${cfg.data_dir}')")
+
+    provide {
+        SearchWorker(worker_state),
+        http.SseHub.None,
+    } {
+        scope {
+            // Spawn HTTP worker pool
+            let wp_task = fork {
+                http.WorkerPool.run(pool_run)
+            }
+            // Spawn AI streaming workers
+            let ai_tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0u64..cfg.ai_workers {
+                let t = fork {
+                    let w_hub = state.ai_hub.share()
+                    let w_wake = handle.share()
+                    defer std.sync.Shared.release_mutex<AiHub>(move w_hub)
+                    defer w_wake.release()
+                    ai_worker_loop(ai_ch, w_hub, w_wake)
+                }
+                ai_tasks.push_linear(move t)
+            }
+
+            // Drive HTTP reactor on main thread until SIGINT / SIGTERM
+            let run_err = ""
+            try {
+                provide {
+                    SearchExchange(state),
+                    http.WorkerLane.FromPool(pool),
+                    http.PipeLane.None,
+                    http.Ticker.None,
+                } {
+                    http.BoundServer.run_on_signals(move srv, stop)?
+                }
+            } catch {
+                std.sys.IoError { kind, path } => { run_err = "io error ($kind): $path" }
+                e => { run_err = "route conflict: $e" }
+            }
+
+            // Tear down workers cleanly
+            http.WorkerPool.close(pool)
+            std.sync.Channel.close<AiJob>(ai_ch)
+            std.tasks.Task.join_ok<()>(move wp_task)
+            for t in move ai_tasks {
+                std.tasks.Task.join_ok<()>(move t)
+            }
+            if !run_err.is_empty() {
+                std.sys.Stdio.eprintln("search: server exited with error: $run_err")
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.DnsLookup,
+        http.Client.Reactor(http.ClientReactorConfig {
+            allow_http: true,
+            allow_private_ips: true,
+            max_idle_per_host: 8u64,
+            max_idle_total: 64u64,
+        }),
+        http.Client.Decompress(4_194_304u64),
+        http.Client.Redirects(http.RedirectConfig { max_redirects: 5u32 }),
+    } {
+        let args = std.os.args()
+        for a in args {
+            if a == "-h" || a == "--help" {
+                let _ = std.sys.Stdio.write_out(std.bytes.of_str("$USAGE\n").view_of()) ?? ()
+                return 0u8
+            }
+        }
+        let cfg = load_boot_config(args)
+        try {
+            serve(cfg)?
+            0u8
+        } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("search: io error ($kind): $path")
+                1u8
+            }
+            http.WorkerLimitExceeded { requested, limit } => {
+                std.sys.Stdio.eprintln("search: worker limit exceeded ($requested > $limit)")
+                1u8
+            }
+            _ => {
+                std.sys.Stdio.eprintln("search: route conflict")
+                1u8
+            }
+        }
+    }
+}

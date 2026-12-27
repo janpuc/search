@@ -1,0 +1,129 @@
+/// Per-engine circuit breaker, latency metrics, and Prometheus /stats exporter.
+namespace search
+
+pub struct EngineHealth {
+    pub name: str
+    pub requests: u64 = 0u64
+    pub successes: u64 = 0u64
+    pub failures: u64 = 0u64
+    pub consecutive_failures: u32 = 0u32
+    pub circuit_open_until_s: i64 = 0i64
+    pub total_latency_ms: u64 = 0u64
+    pub last_latency_ms: u64 = 0u64
+    pub last_results: u32 = 0u32
+    pub last_error: str = ""
+}
+
+pub struct StatsRegistry {
+    pub boot_time_s: i64
+    pub total_searches: u64 = 0u64
+    pub cache_hits: u64 = 0u64
+    pub ai_requests: u64 = 0u64
+    pub bang_redirects: u64 = 0u64
+    pub instant_hits: u64 = 0u64
+    pub engines: Map<str, EngineHealth>
+}
+
+pub fn StatsRegistry.new(now_s: i64) -> StatsRegistry {
+    StatsRegistry {
+        boot_time_s: now_s,
+        engines: Map.new<str, EngineHealth>(),
+    }
+}
+
+pub fn StatsRegistry.is_allowed(s: StatsRegistry, engine: str, now_s: i64) -> bool {
+    match s.engines.get_view(engine) {
+        .Some(h) => now_s >= h.circuit_open_until_s
+        .None => true
+    }
+}
+
+pub fn StatsRegistry.record_ok(mut s: StatsRegistry, engine: str, ms: u64, count: u32) {
+    let h = match s.engines.remove(engine) {
+        .Some(existing) => existing
+        .None => EngineHealth { name: engine.clone() }
+    }
+    h.requests += 1u64
+    h.successes += 1u64
+    h.consecutive_failures = 0u32
+    h.circuit_open_until_s = 0i64
+    h.total_latency_ms += ms
+    h.last_latency_ms = ms
+    h.last_results = count
+    h.last_error = ""
+    s.engines.insert(engine.clone(), move h)
+}
+
+pub fn StatsRegistry.record_err(mut s: StatsRegistry, engine: str, ms: u64, err: str, now_s: i64) {
+    let h = match s.engines.remove(engine) {
+        .Some(existing) => existing
+        .None => EngineHealth { name: engine.clone() }
+    }
+    h.requests += 1u64
+    h.failures += 1u64
+    h.consecutive_failures += 1u32
+    h.total_latency_ms += ms
+    h.last_latency_ms = ms
+    h.last_results = 0u32
+    h.last_error = truncate_utf8(err, 140u64)
+    // Open circuit after 3 consecutive failures with exponential backoff (30s, 60s, 120s, max 300s).
+    if h.consecutive_failures >= 3u32 {
+        let shift = std.num.min(h.consecutive_failures - 3u32, 4u32)
+        let cooldown: i64 = std.num.min(30i64 << shift.to_i64(), 300i64)
+        h.circuit_open_until_s = now_s + cooldown
+    }
+    s.engines.insert(engine.clone(), move h)
+}
+
+pub fn StatsRegistry.to_json(s: StatsRegistry, now_s: i64) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    let up = if now_s >= s.boot_time_s { now_s - s.boot_time_s } else { 0i64 }
+    out.push_str("{\"status\":\"ok\",\"uptime_s\":$up,\"searches\":${s.total_searches},\"cache_hits\":${s.cache_hits},\"ai_requests\":${s.ai_requests},\"bang_redirects\":${s.bang_redirects},\"instant_hits\":${s.instant_hits},\"engines\":[")
+    let keys = s.engines.keys_view()
+    let first = true
+    for i in 0u64..keys.len {
+        if s.engines.get_view(keys[i]) is .Some(h) {
+            if !first { out.push_byte(',') }
+            first = false
+            let avg = if h.requests > 0u64 { h.total_latency_ms / h.requests } else { 0u64 }
+            let open = now_s < h.circuit_open_until_s
+            out.push_str("{\"name\":")
+            push_json_str(mut out, h.name)
+            out.push_str(",\"requests\":${h.requests},\"successes\":${h.successes},\"failures\":${h.failures},\"avg_ms\":$avg,\"last_ms\":${h.last_latency_ms},\"last_results\":${h.last_results},\"circuit_open\":$open,\"last_error\":")
+            push_json_str(mut out, h.last_error)
+            out.push_byte('}')
+        }
+    }
+    out.push_str("]}")
+    out.to_str() ?? "{}"
+}
+
+pub fn StatsRegistry.to_prometheus(s: StatsRegistry, now_s: i64) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("# HELP search_queries_total Total search requests handled\n")
+    out.push_str("# TYPE search_queries_total counter\n")
+    out.push_str("search_queries_total ${s.total_searches}\n")
+    out.push_str("# HELP search_cache_hits_total Search result cache hits\n")
+    out.push_str("# TYPE search_cache_hits_total counter\n")
+    out.push_str("search_cache_hits_total ${s.cache_hits}\n")
+    out.push_str("# HELP search_ai_requests_total AI Overview requests\n")
+    out.push_str("# TYPE search_ai_requests_total counter\n")
+    out.push_str("search_ai_requests_total ${s.ai_requests}\n")
+    out.push_str("# HELP search_bang_redirects_total Bang redirects\n")
+    out.push_str("# TYPE search_bang_redirects_total counter\n")
+    out.push_str("search_bang_redirects_total ${s.bang_redirects}\n")
+    out.push_str("# HELP search_engine_requests_total Upstream engine requests\n")
+    out.push_str("# TYPE search_engine_requests_total counter\n")
+    let keys = s.engines.keys_view()
+    for i in 0u64..keys.len {
+        if s.engines.get_view(keys[i]) is .Some(h) {
+            out.push_str("search_engine_requests_total{engine=\"${h.name}\",status=\"ok\"} ${h.successes}\n")
+            out.push_str("search_engine_requests_total{engine=\"${h.name}\",status=\"error\"} ${h.failures}\n")
+            let open_i: u64 = if now_s < h.circuit_open_until_s { 1u64 } else { 0u64 }
+            out.push_str("search_engine_circuit_open{engine=\"${h.name}\"} $open_i\n")
+            let avg = if h.requests > 0u64 { h.total_latency_ms / h.requests } else { 0u64 }
+            out.push_str("search_engine_avg_latency_ms{engine=\"${h.name}\"} $avg\n")
+        }
+    }
+    out.to_str() ?? ""
+}

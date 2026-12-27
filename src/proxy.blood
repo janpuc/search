@@ -1,0 +1,117 @@
+/// Secure, SSRF-hardened Favicon Proxy (memory + SQLite cached) and HMAC-signed Image Proxy.
+namespace search
+
+pub const FALLBACK_FAVICON_SVG: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#9399b2\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18\"/></svg>"
+
+/// Validate that a domain contains only safe hostname characters (prevents SSRF / path traversal).
+pub fn is_safe_domain(d: str) -> bool {
+    if d.is_empty() || d.len() > 253u64 || !d.contains(".") { return false }
+    let lo = lower_ascii(d)
+    if lo == "localhost" || lo.ends_with(".local") || lo.ends_with(".internal") || lo.ends_with(".localhost") {
+        return false
+    }
+    let bs: [u8] = lo
+    for i in 0u64..bs.len {
+        let b = bs[i]
+        if !is_ascii_alnum(b) && b != '.' && b != '-' { return false }
+    }
+    true
+}
+
+/// Reject private/internal hostnames before hitting the proxy client.
+pub fn is_safe_public_url(url: str) -> bool {
+    if !url.starts_with("https://") && !url.starts_with("http://") { return false }
+    try {
+        let u = std.url.parse_view(url)?
+        let host = lower_ascii(u.host.to_owned())
+        if host.is_empty() || host == "localhost" || host.ends_with(".local") || host.ends_with(".internal") || host.ends_with(".svc") || host.contains(".cluster.local") {
+            return false
+        }
+        if host.starts_with("127.") || host.starts_with("10.") || host.starts_with("192.168.") || host.starts_with("169.254.") || host.starts_with("172.") || host.starts_with("100.64.") || host.starts_with("[") {
+            return false
+        }
+        true
+    } catch { _ => false }
+}
+
+/// Build an HMAC-signed `/proxy/image` URL for a remote image/thumbnail.
+pub fn signed_image_proxy_url(secret: str, raw_url: str) -> str {
+    if raw_url.is_empty() { return "" }
+    let sig = hmac_token(secret, raw_url)
+    "/proxy/image?url=${url_encode(raw_url)}&sig=$sig"
+}
+
+/// Fetch a favicon for `domain` with 2-tier caching (in-memory -> SQLite -> DuckDuckGo icon service).
+pub fn fetch_favicon(
+    domain_raw: str,
+    cache: std.sync.Shared<std.sync.Mutex<CacheStore>>,
+    store: std.sync.Shared<std.sync.Mutex<Store>>,
+    now_s: i64,
+) -> (str, Vec<u8>) needs { http.Client, std.sys.Fs } {
+    let domain = lower_ascii(domain_raw.trim())
+    if !is_safe_domain(domain) {
+        return ("image/svg+xml", std.bytes.of_str(FALLBACK_FAVICON_SVG))
+    }
+
+    // 1. Hot in-memory cache
+    if std.sync.Shared.with_mutex(cache, { mut c => c.get_favicon(domain, now_s) }) is .Some(hit) {
+        return hit
+    }
+
+    // 2. Persistent SQLite cache
+    if std.sync.Shared.with_mutex(store, { st => st.load_favicon_db(domain, now_s) }) is .Some((ct, body)) {
+        std.sync.Shared.with_mutex(cache, { mut c => c.put_favicon(domain, ct, body, now_s) })
+        return (ct, body)
+    }
+
+    // 3. Upstream fetch via DuckDuckGo's fast favicon resolver (matches Janek's settings.yaml)
+    let url = "https://icons.duckduckgo.com/ip3/$domain.ico"
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { connect_ms: 1500u64, headers_ms: 2000u64, total_ms: 3000u64, idle_ms: 1500u64 })
+        .with_max_response_bytes(65_536u64)
+    let req2 = (move req).with_header("User-Agent", BROWSER_UA) ?? http.ClientRequest.get(url)
+
+    if try { http.Client.execute(req2)? } is .Ok(resp) {
+        if resp.is_ok() && resp.bytes().len() > 0u64 && resp.bytes().len() <= 65_536u64 {
+            let ct = resp.header("content-type") ?? "image/x-icon"
+            let body = resp.bytes().to_vec()
+            std.sync.Shared.with_mutex(cache, { mut c => c.put_favicon(domain, ct, body, now_s) })
+            std.sync.Shared.with_mutex(store, { st => st.save_favicon_db(domain, ct, body, now_s) })
+            return (ct, body)
+        }
+    }
+
+    // Cache fallback briefly so dead domains don't get hammered
+    let fb = std.bytes.of_str(FALLBACK_FAVICON_SVG)
+    std.sync.Shared.with_mutex(cache, { mut c => c.put_favicon(domain, "image/svg+xml", fb, now_s) })
+    ("image/svg+xml", fb)
+}
+
+/// Proxy a remote image URL after verifying HMAC signature & SSRF safety.
+pub fn fetch_proxied_image(raw_url: str, sig: str, secret: str) -> Result<(str, Vec<u8>), (u16, str)> needs { http.Client } {
+    if raw_url.is_empty() || sig.is_empty() {
+        return .Err((400u16, "missing url or sig"))
+    }
+    let expected = hmac_token(secret, raw_url)
+    if !ct_eq_str(sig, expected) {
+        return .Err((403u16, "invalid signature"))
+    }
+    if !is_safe_public_url(raw_url) {
+        return .Err((403u16, "blocked target host"))
+    }
+    let req = http.ClientRequest.get(raw_url)
+        .with_timeout(http.ClientTimeout { connect_ms: 2500u64, headers_ms: 4000u64, total_ms: 8000u64, idle_ms: 3000u64 })
+        .with_max_response_bytes(4_194_304u64)
+    let req2 = (move req).with_header("User-Agent", BROWSER_UA) ?? http.ClientRequest.get(raw_url)
+    match try { http.Client.execute(req2)? } {
+        .Ok(resp) => {
+            if !resp.is_ok() { return .Err((502u16, "upstream status ${resp.status}")) }
+            let ct = lower_ascii(resp.header("content-type") ?? "image/jpeg")
+            if !ct.starts_with("image/") && !ct.starts_with("application/octet-stream") {
+                return .Err((415u16, "not an image"))
+            }
+            .Ok((ct, resp.bytes().to_vec()))
+        }
+        .Err(e) => .Err((502u16, "fetch failed: $e"))
+    }
+}

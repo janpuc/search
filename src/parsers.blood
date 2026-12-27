@@ -1,0 +1,551 @@
+/// Blazing-fast zero-regex HTML, XML/RSS, and JSON parsers for all upstream search engines.
+namespace search
+
+/// Helper: extract substring between `open` and `close` starting at `from`.
+priv fn find_between(hay: str, open: str, close: str, from: u64) -> Option<(str, u64)> {
+    let a = try { hay.find_from(open, from)? } catch { _ => return .None }
+    let start = a + open.len()
+    let b = try { hay.find_from(close, start)? } catch { _ => return .None }
+    .Some((hay[start..b].clone(), b + close.len()))
+}
+
+priv fn xml_tag_text(block: str, tag: str) -> str {
+    let open = "<$tag>"
+    let close = "</$tag>"
+    match find_between(block, open, close, 0u64) {
+        .Some((inner, _)) => {
+            let s = inner.trim()
+            if s.starts_with("<![CDATA[") && s.ends_with("]]>") && s.len() >= 12u64 {
+                strip_html_tags(s[9u64..s.len() - 3u64].clone())
+            } else {
+                strip_html_tags(s)
+            }
+        }
+        .None => ""
+    }
+}
+
+priv fn make_result(title: str, raw_url: str, content: str, engine: str, rank: u32, cat: Category) -> Option<SearchResult> {
+    let clean_url = strip_trackers(raw_url)
+    if !clean_url.starts_with("http://") && !clean_url.starts_with("https://") {
+        return .None
+    }
+    let clean_title = strip_html_tags(title)
+    if clean_title.is_empty() { return .None }
+    let domain = extract_domain(clean_url)
+    let is_blog = lower_ascii(clean_url).contains("/blog/") || domain.starts_with("blog.")
+    .Some(SearchResult {
+        title: truncate_utf8(clean_title, 220u64),
+        url: clean_url.clone(),
+        canonical_url: canonical_url(clean_url),
+        display_url: format_display_url(clean_url),
+        domain,
+        content: truncate_utf8(strip_html_tags(content), 420u64),
+        engines: [engine.clone()],
+        category: cat,
+        rank_in_engine: rank,
+        is_blog,
+    })
+}
+
+// ---------- Bing Web RSS (ultra-fast 5 KB XML, direct clean URLs) ----------
+
+pub fn parse_bing_rss(body: str) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let pos: u64 = 0u64
+    let rank: u32 = 1u32
+    while out.len() < 20u64 {
+        let .Some((item, next_pos)) = find_between(body, "<item>", "</item>", pos) else { break }
+        pos = next_pos
+        let title = xml_tag_text(item, "title")
+        let link = html_unescape(xml_tag_text(item, "link"))
+        let desc = xml_tag_text(item, "description")
+        let pub_date = xml_tag_text(item, "pubDate")
+        if make_result(title, link, desc, "bing", rank, Category.General) is .Some(r) {
+            r.published_date = pub_date
+            out.push(move r)
+            rank += 1u32
+        }
+    }
+    out
+}
+
+// ---------- Bing Web HTML (supports pagination, time filters, rich snippets) ----------
+
+pub fn parse_bing_html(body: str) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let pos: u64 = 0u64
+    let rank: u32 = 1u32
+    while out.len() < 20u64 {
+        let start = try { body.find_from("<li class=\"b_algo\"", pos)? } catch { _ => break }
+        let end = try { body.find_from("</li>", start)? } catch { _ => break }
+        let block = body[start..end].clone()
+        pos = end + 5u64
+
+        // Extract <h2>...<a ... href="...">title</a>...</h2>
+        let h2 = match find_between(block, "<h2", "</h2>", 0u64) {
+            .Some((v, _)) => v
+            .None => continue
+        }
+        let href = match find_between(h2, "href=\"", "\"", 0u64) {
+            .Some((v, _)) => v
+            .None => continue
+        }
+        let title = strip_html_tags("<h2$h2")
+        // Snippet inside <p ...>...</p>
+        let snippet = match find_between(block, "<p", "</p>", 0u64) {
+            .Some((p, _)) => {
+                match try { p.find(">")? } {
+                    .Ok(gt) => strip_html_tags(p[gt + 1u64..p.len()].clone())
+                    .Err(_) => ""
+                }
+            }
+            .None => ""
+        }
+        if make_result(title, href, snippet, "bing", rank, Category.General) is .Some(r) {
+            out.push(move r)
+            rank += 1u32
+        }
+    }
+    out
+}
+
+// ---------- Bing Images ----------
+
+pub fn parse_bing_images(body: str) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let pos: u64 = 0u64
+    let rank: u32 = 1u32
+    while out.len() < 36u64 {
+        let m_attr = match find_between(body, " m=\"{", "}\"", pos) {
+            .Some((v, next_pos)) => { pos = next_pos; v }
+            .None => break
+        }
+        let json_str = "{${html_unescape(m_attr)}}"
+        let cur = std.json.Cursor.new(std.bytes.of_str(json_str).view_of())
+        let murl = try { cur.str_or("murl", "")? } catch { _ => "" }
+        let turl = try { cur.str_or("turl", "")? } catch { _ => "" }
+        let purl = try { cur.str_or("purl", "")? } catch { _ => "" }
+        let title = try { cur.str_or("t", "")? } catch { _ => "" }
+        let desc = try { cur.str_or("desc", "")? } catch { _ => "" }
+        if murl.is_empty() { continue }
+        let page_url = if purl.is_empty() { murl.clone() } else { purl }
+        let shown_title = if title.is_empty() { extract_domain(page_url) } else { title }
+        if make_result(shown_title, page_url, desc, "bing_images", rank, Category.Images) is .Some(r) {
+            r.img_url = murl
+            r.thumbnail_url = if turl.is_empty() { r.img_url.clone() } else { turl }
+            out.push(move r)
+            rank += 1u32
+        }
+    }
+    out
+}
+
+// ---------- Bing Videos ----------
+
+pub fn parse_bing_videos(body: str) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let pos: u64 = 0u64
+    let rank: u32 = 1u32
+    while out.len() < 24u64 {
+        let m_attr = match find_between(body, "mmeta=\"{", "}\"", pos) {
+            .Some((v, next_pos)) => { pos = next_pos; v }
+            .None => break
+        }
+        let json_str = "{${html_unescape(m_attr)}}"
+        let cur = std.json.Cursor.new(std.bytes.of_str(json_str).view_of())
+        let murl = try { cur.str_or("murl", "")? } catch { _ => "" }
+        let turl = try { cur.str_or("turl", "")? } catch { _ => "" }
+        let pgurl = try { cur.str_or("pgurl", "")? } catch { _ => "" }
+        let vurl = if !murl.is_empty() { murl } else { pgurl }
+        if vurl.is_empty() { continue }
+        // Grab nearby title & duration from surrounding 900 bytes after mmeta
+        let tail_end = std.num.min(body.len(), pos + 1200u64)
+        let tail = body[pos..tail_end].clone()
+        let title = match find_between(tail, "aria-label=\"", "\"", 0u64) {
+            .Some((v, _)) => html_unescape(v)
+            .None => match find_between(tail, "title=\"", "\"", 0u64) {
+                .Some((v, _)) => html_unescape(v)
+                .None => extract_domain(vurl)
+            }
+        }
+        let dur = match find_between(tail, "mc_bc_rc items\">", "<", 0u64) {
+            .Some((v, _)) => v.trim()
+            .None => ""
+        }
+        if make_result(title, vurl, "", "bing_videos", rank, Category.Videos) is .Some(r) {
+            r.thumbnail_url = turl
+            r.duration = dur
+            out.push(move r)
+            rank += 1u32
+        }
+    }
+    out
+}
+
+// ---------- Bing News RSS & Google News RSS ----------
+
+pub fn parse_news_rss(body: str, engine: str) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let pos: u64 = 0u64
+    let rank: u32 = 1u32
+    while out.len() < 24u64 {
+        let .Some((item, next_pos)) = find_between(body, "<item>", "</item>", pos) else { break }
+        pos = next_pos
+        let title = xml_tag_text(item, "title")
+        let link = html_unescape(xml_tag_text(item, "link"))
+        // Bing News wraps link in `...&url=https%3A%2F%2F...`
+        if link.contains("bing.com/news/apiclick") {
+            if try { link.find("url=")? } is .Ok(u_pos) {
+                let start = u_pos + 4u64
+                let end = try { link.find_from("&", start)? } catch { _ => link.len() }
+                let unwrapped = url_decode(link[start..end].clone(), false)
+                if unwrapped.starts_with("http") { link = unwrapped }
+            }
+        }
+        let desc = xml_tag_text(item, "description")
+        let pub_date = xml_tag_text(item, "pubDate")
+        let source = xml_tag_text(item, "source")
+        if source.is_empty() {
+            source = xml_tag_text(item, "News:Source")
+        }
+        if make_result(title, link, desc, engine, rank, Category.News) is .Some(r) {
+            r.published_date = truncate_utf8(pub_date, 32u64)
+            r.author = source
+            out.push(move r)
+            rank += 1u32
+        }
+    }
+    out
+}
+
+// ---------- Wikipedia Search API (EN / PL) ----------
+
+pub fn parse_wikipedia_search(body: [u8], lang_code: str, engine: str) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let q = cur.field("query")?
+        let arr = q.field("search")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let title = item.str_or("title", "")?
+            let snippet = item.str_or("snippet", "")?
+            let slug = url_encode(title.replace(" ", "_"))
+            let url = "https://$lang_code.wikipedia.org/wiki/$slug"
+            if make_result("$title - Wikipedia", url, snippet, engine, rank, Category.General) is .Some(r) {
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- Wikipedia REST Summary (Knowledge Panel / Infobox) ----------
+
+pub fn parse_wikipedia_summary(body: [u8]) -> Option<Infobox> {
+    try {
+        let cur = std.json.Cursor.new(body)
+        let kind = cur.str_or("type", "")?
+        if kind == "disambiguation" || kind == "no-extract" { return .None }
+        let title = cur.str_or("title", "")?
+        let extract = cur.str_or("extract", "")?
+        if title.is_empty() || extract.is_empty() { return .None }
+        let desc = cur.str_or("description", "")?
+        let img = match cur.opt_field("thumbnail")? {
+            .Some(th) => th.str_or("source", "")?
+            .None => ""
+        }
+        let url = match cur.opt_field("content_urls")? {
+            .Some(cu) => match cu.opt_field("desktop")? {
+                .Some(d) => d.str_or("page", "")?
+                .None => ""
+            }
+            .None => ""
+        }
+        .Some(Infobox {
+            title,
+            subtitle: desc,
+            content: truncate_utf8(extract, 650u64),
+            url,
+            img_url: img,
+            source: "Wikipedia",
+            facts: [],
+        })
+    } catch { _ => .None }
+}
+
+// ---------- DuckDuckGo Instant Answer API (Knowledge Panel fallback) ----------
+
+pub fn parse_ddg_instant(body: [u8]) -> Option<Infobox> {
+    try {
+        let cur = std.json.Cursor.new(body)
+        let heading = cur.str_or("Heading", "")?
+        let abs = cur.str_or("AbstractText", "")?
+        if heading.is_empty() || abs.is_empty() { return .None }
+        let url = cur.str_or("AbstractURL", "")?
+        let src = cur.str_or("AbstractSource", "DuckDuckGo")?
+        let raw_img = cur.str_or("Image", "")?
+        let img = if raw_img.starts_with("/") { "https://duckduckgo.com$raw_img" } else { raw_img }
+        let facts: Vec<(str, str)> = []
+        if cur.opt_field("Infobox")? is .Some(ib) {
+            if ib.opt_field("content")? is .Some(carr) {
+                let c = carr
+                while c.next_elem()? is .Some(f) {
+                    let lbl = f.str_or("label", "")?
+                    let val = f.str_or("value", "")?
+                    if !lbl.is_empty() && !val.is_empty() && facts.len() < 6u64 {
+                        facts.push((lbl, truncate_utf8(val, 80u64)))
+                    }
+                }
+            }
+        }
+        .Some(Infobox {
+            title: heading,
+            subtitle: src.clone(),
+            content: truncate_utf8(abs, 650u64),
+            url,
+            img_url: img,
+            source: src,
+            facts,
+        })
+    } catch { _ => .None }
+}
+
+// ---------- GitHub Repositories API ----------
+
+pub fn parse_github_repos(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let arr = cur.field("items")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let full = item.str_or("full_name", "")?
+            let url = item.str_or("html_url", "")?
+            let desc = item.str_or("description", "")?
+            let stars = item.u64_or("stargazers_count", 0u64)?
+            let lang = item.str_or("language", "")?
+            let updated = item.str_or("pushed_at", "")?
+            let badge = if lang.is_empty() { "★ $stars" } else { "★ $stars · $lang" }
+            if make_result(full, url, desc, "github", rank, Category.General) is .Some(r) {
+                r.meta_badge = badge
+                if updated.len() >= 10u64 { r.published_date = updated[0u64..10u64].clone() }
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- StackOverflow (StackExchange 2.3 API) ----------
+
+pub fn parse_stackoverflow(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let arr = cur.field("items")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let title = html_unescape(item.str_or("title", "")?)
+            let url = item.str_or("link", "")?
+            let score = item.i64_or("score", 0i64)?
+            let answers = item.u64_or("answer_count", 0u64)?
+            let answered = item.bool_or("is_answered", false)?
+            let tags: Vec<str> = []
+            if item.opt_field("tags")? is .Some(tarr) {
+                let ta = tarr
+                while ta.next_elem()? is .Some(t) {
+                    if tags.len() < 4u64 { tags.push(t.as_str()?) }
+                }
+            }
+            let tag_str = std.text.join(tags, ", ")
+            let check = if answered { "✓ " } else { "" }
+            let snippet = "${check}${answers} answers · score $score · tags: $tag_str"
+            if make_result(title, url, snippet, "stackoverflow", rank, Category.General) is .Some(r) {
+                r.meta_badge = "${check}▲ $score · $answers ans"
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- Arch Linux Wiki OpenSearch JSON ----------
+
+pub fn parse_archwiki(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let titles_arr = cur.index(1u64)?
+        let urls_arr = cur.index(3u64)?
+        let titles: Vec<str> = []
+        let urls: Vec<str> = []
+        while titles_arr.next_elem()? is .Some(t) { titles.push(t.as_str()?) }
+        while urls_arr.next_elem()? is .Some(u) { urls.push(u.as_str()?) }
+        let n = std.num.min(titles.len(), urls.len())
+        for i in 0u64..n {
+            if make_result("${titles[i]} - ArchWiki", urls[i], "Arch Linux Wiki documentation article for ${titles[i]}.", "archwiki", (i + 1u64).to_u32(), Category.General) is .Some(r) {
+                out.push(move r)
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- Hacker News Algolia JSON ----------
+
+pub fn parse_hn(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let arr = cur.field("hits")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let title = item.str_or("title", "")?
+            if title.is_empty() { continue }
+            let oid = item.str_or("objectID", "")?
+            let raw_url = item.str_or("url", "")?
+            let url = if raw_url.is_empty() { "https://news.ycombinator.com/item?id=$oid" } else { raw_url }
+            let pts = item.u64_or("points", 0u64)?
+            let cmts = item.u64_or("num_comments", 0u64)?
+            let author = item.str_or("author", "")?
+            let created = item.str_or("created_at", "")?
+            let snippet = "Hacker News discussion ($pts points, $cmts comments) by $author. Thread: news.ycombinator.com/item?id=$oid"
+            if make_result(title, url, snippet, "hn", rank, Category.General) is .Some(r) {
+                r.meta_badge = "▲ $pts · $cmts comments"
+                if created.len() >= 10u64 { r.published_date = created[0u64..10u64].clone() }
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- MDN Web Docs API ----------
+
+pub fn parse_mdn(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let arr = cur.field("documents")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let title = item.str_or("title", "")?
+            let mdn_url = item.str_or("mdn_url", "")?
+            let summary = item.str_or("summary", "")?
+            if title.is_empty() || mdn_url.is_empty() { continue }
+            let url = "https://developer.mozilla.org$mdn_url"
+            if make_result("$title - MDN", url, summary, "mdn", rank, Category.General) is .Some(r) {
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- Crates.io API ----------
+
+pub fn parse_crates(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let arr = cur.field("crates")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let name = item.str_or("name", "")?
+            let desc = item.str_or("description", "")?
+            let dl = item.u64_or("downloads", 0u64)?
+            let ver = item.str_or("newest_version", "")?
+            let url = "https://crates.io/crates/$name"
+            if make_result("$name ($ver) - crates.io", url, desc, "crates", rank, Category.General) is .Some(r) {
+                r.meta_badge = "v$ver · $dl downloads"
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- OpenStreetMap Nominatim JSON ----------
+
+pub fn parse_nominatim(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let rank: u32 = 1u32
+        while cur.next_elem()? is .Some(item) {
+            let display = item.str_or("display_name", "")?
+            let name = item.str_or("name", "")?
+            let lat = item.str_or("lat", "")?
+            let lon = item.str_or("lon", "")?
+            let osm_type = item.str_or("osm_type", "node")?
+            let osm_id = item.u64_or("osm_id", 0u64)?
+            let kind = item.str_or("type", "")?
+            let opening_hours = match item.opt_field("extratags")? {
+                .Some(et) => et.str_or("opening_hours", "")?
+                .None => ""
+            }
+            if lat.is_empty() || lon.is_empty() { continue }
+            let title = if name.is_empty() { truncate_utf8(display, 70u64) } else { name }
+            let osm_url = "https://www.openstreetmap.org/$osm_type/$osm_id"
+            if make_result(title, osm_url, display, "openstreetmap", rank, Category.Map) is .Some(r) {
+                r.lat = lat
+                r.lon = lon
+                r.address = display
+                r.opening_hours = opening_hours
+                r.meta_badge = kind
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- Brave Search API (Optional BYOK) ----------
+
+pub fn parse_brave_api(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let web = cur.field("web")?
+        let arr = web.field("results")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let title = item.str_or("title", "")?
+            let url = item.str_or("url", "")?
+            let desc = item.str_or("description", "")?
+            let age = item.str_or("age", "")?
+            if make_result(title, url, desc, "brave", rank, Category.General) is .Some(r) {
+                r.published_date = age
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- Google / DuckDuckGo OpenSearch Autocomplete JSON ----------
+
+pub fn parse_autocomplete_json(body: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let arr = cur.index(1u64)?
+        while arr.next_elem()? is .Some(el) {
+            let s = el.as_str()?
+            if !s.is_empty() && out.len() < 8u64 {
+                out.push(move s)
+            }
+        }
+    } catch { _ => () }
+    out
+}

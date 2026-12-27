@@ -1,0 +1,217 @@
+/// Comprehensive unit & integration tests for the search engine.
+namespace search
+
+test "calculator handles precedence, powers, functions, hex" {
+    let a = try_calculator("2 + 3 * 4")
+    assert a is .Some(ans) && ans.answer == "14"
+
+    let b = try_calculator("(2 + 3) * 4")
+    assert b is .Some(ans) && ans.answer == "20"
+
+    let c = try_calculator("sqrt(144) + 2^8")
+    assert c is .Some(ans) && ans.answer == "268"
+
+    let d = try_calculator("0xff + 1")
+    assert d is .Some(ans) && ans.answer == "256"
+
+    // Plain words or single numbers without operators must not trigger
+    assert try_calculator("kubernetes 1.32").is_none()
+    assert try_calculator("42").is_none()
+}
+
+test "unit converter handles length, temperature, binary data, css" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let q1 = SearchQuery { raw: "100 c to f", clean: "100 c to f" }
+        let a1 = evaluate_instant_answers(q1)
+        assert a1.len() == 1u64
+        assert a1[0].answer == "212 f"
+
+        let q2 = SearchQuery { raw: "1024 mib to gib", clean: "1024 mib to gib" }
+        let a2 = evaluate_instant_answers(q2)
+        assert a2.len() == 1u64
+        assert a2[0].answer == "1 gib"
+
+        let q3 = SearchQuery { raw: "32px to rem", clean: "32px to rem" }
+        let a3 = evaluate_instant_answers(q3)
+        assert a3.len() == 1u64
+        assert a3[0].answer == "2 rem"
+    }
+}
+
+test "instant answers handle hash, base64, doi, cidr, color, self-info" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let h = evaluate_instant_answers(SearchQuery { raw: "sha256 hello", clean: "sha256 hello" })
+        assert h.len() == 1u64
+        assert h[0].answer == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+
+        let b64 = evaluate_instant_answers(SearchQuery { raw: "base64 blood", clean: "base64 blood" })
+        assert b64.len() == 1u64
+        assert b64[0].answer == "Ymxvb2Q="
+
+        let doi = evaluate_instant_answers(SearchQuery { raw: "10.1038/s41586-021-03819-2", clean: "10.1038/s41586-021-03819-2" })
+        assert doi.len() == 1u64
+        assert doi[0].link_url == "https://doi.org/10.1038/s41586-021-03819-2"
+
+        let cidr = evaluate_instant_answers(SearchQuery { raw: "192.168.69.0/24", clean: "192.168.69.0/24" })
+        assert cidr.len() == 1u64
+        assert cidr[0].answer.contains("254 usable hosts")
+
+        let col = evaluate_instant_answers(SearchQuery { raw: "#f9e2af", clean: "#f9e2af" })
+        assert col.len() == 1u64
+        assert col[0].subtitle == "rgb(249, 226, 175)"
+
+        let ip = evaluate_instant_answers(SearchQuery { raw: "my ip", clean: "my ip", client_ip: "10.20.30.40" })
+        assert ip.len() == 1u64
+        assert ip[0].answer == "10.20.30.40"
+    }
+}
+
+test "tracker removal, bing redirect unwrap, and url canonicalization" {
+    let tracked = "https://example.com/post?id=42&utm_source=twitter&fbclid=abc123&gclid=xyz#sec"
+    assert strip_trackers(tracked) == "https://example.com/post?id=42#sec"
+
+    let bing_ck = "https://www.bing.com/ck/a?!&&p=abc&u=a1aHR0cHM6Ly9rdWJlcm5ldGVzLmlvLw&ntb=1"
+    assert unwrap_bing_url(bing_ck) == "https://kubernetes.io/"
+
+    assert canonical_url("https://www.Kubernetes.io/docs/?utm_medium=cpc") == "kubernetes.io/docs"
+    assert canonical_url("http://kubernetes.io/docs/") == "kubernetes.io/docs"
+}
+
+test "bangs support prefix, suffix, internal modes, and custom overrides" {
+    let custom: Vec<Bang> = [
+        Bang { trigger: "gh", name: "Custom GH", url_template: "https://git.internal/?q={q}" }
+    ]
+    match resolve_bang("!gh kubernetes", []) {
+        BangResolution.Redirect { url, bang } => {
+            assert bang == "gh"
+            assert url == "https://github.com/search?q=kubernetes"
+        }
+        _ => assert false
+    }
+    match resolve_bang("krakow ramen !gm", []) {
+        BangResolution.Redirect { url, bang } => {
+            assert bang == "gm"
+            assert url == "https://www.google.com/maps/search/krakow+ramen"
+        }
+        _ => assert false
+    }
+    match resolve_bang("!gh homelab", custom.view_of()) {
+        BangResolution.Redirect { url, bang: _ } => assert url == "https://git.internal/?q=homelab"
+        _ => assert false
+    }
+    match resolve_bang("!ai how does cilium ebpf work", []) {
+        BangResolution.InternalAi { clean_query } => assert clean_query == "how does cilium ebpf work"
+        _ => assert false
+    }
+    match resolve_bang("cats !img", []) {
+        BangResolution.InternalCategory { category, clean_query } => {
+            assert category == Category.Images
+            assert clean_query == "cats"
+        }
+        _ => assert false
+    }
+}
+
+test "parsers decode bing rss, github, stackoverflow, and autocomplete" {
+    let rss = "<rss><channel><item><title>Kubernetes Docs</title><link>https://kubernetes.io/docs/?utm_source=bing</link><description>Container orchestration.</description></item></channel></rss>"
+    let r = parse_bing_rss(rss)
+    assert r.len() == 1u64
+    assert r[0].title == "Kubernetes Docs"
+    assert r[0].url == "https://kubernetes.io/docs/"
+    assert r[0].domain == "kubernetes.io"
+
+    let gh_json = r##"{"items":[{"full_name":"anomalyco/blood","html_url":"https://github.com/anomalyco/blood","description":"Blood lang","stargazers_count":999,"language":"Blood","pushed_at":"2026-12-27T10:00:00Z"}]}"##
+    let gh = parse_github_repos(std.bytes.of_str(gh_json).view_of())
+    assert gh.len() == 1u64
+    assert gh[0].title == "anomalyco/blood"
+    assert gh[0].meta_badge.contains("999")
+
+    let ac_json = r##"["kuber",["kubernetes","kubernetes ingress","kubesearch"]]"##
+    let ac = parse_autocomplete_json(std.bytes.of_str(ac_json).view_of())
+    assert ac.len() == 3u64
+    assert ac[0] == "kubernetes"
+}
+
+test "RRF fusion deduplicates engines and enforces Kagi Shield rules" {
+    let raw: Vec<SearchResult> = [
+        SearchResult { title: "Bad SEO", url: "https://www.w3schools.com/k8s", canonical_url: "w3schools.com/k8s", domain: "w3schools.com", content: "seo", engines: ["bing"], rank_in_engine: 1u32 },
+        SearchResult { title: "Blocked Site", url: "https://spam.example.com/a", canonical_url: "spam.example.com/a", domain: "spam.example.com", content: "spam", engines: ["bing"], rank_in_engine: 1u32 },
+        SearchResult { title: "Official K8s", url: "https://kubernetes.io/docs/ingress", canonical_url: "kubernetes.io/docs/ingress", domain: "kubernetes.io", content: "ingress", engines: ["bing"], rank_in_engine: 2u32 },
+        SearchResult { title: "Official K8s", url: "https://kubernetes.io/docs/ingress/", canonical_url: "kubernetes.io/docs/ingress", domain: "kubernetes.io", content: "Longer official ingress guide for Kubernetes.", engines: ["github"], rank_in_engine: 1u32 },
+        SearchResult { title: "Pinned Blog", url: "https://myblog.dev/k8s", canonical_url: "myblog.dev/k8s", domain: "myblog.dev", content: "deep dive", engines: ["bing"], rank_in_engine: 5u32 },
+    ]
+    let rules: Vec<DomainRule> = [
+        DomainRule { pattern: "spam.example.com", action: "block" },
+        DomainRule { pattern: "myblog.dev", action: "pin" },
+        DomainRule { pattern: "kubernetes.io", action: "raise" },
+        DomainRule { pattern: "w3schools.com", action: "lower" },
+    ]
+    let ranked = fuse_and_rank("kubernetes ingress", raw, rules.view_of(), .None)
+    assert ranked.len() == 3u64
+    assert ranked[0].domain == "myblog.dev"
+    assert ranked[1].domain == "kubernetes.io"
+    assert ranked[1].engines.len() == 2u64
+    assert ranked[2].domain == "w3schools.com"
+}
+
+test "AI trigger classifier and OpenAI/Anthropic SSE delta extraction" {
+    assert should_auto_ai("how does envoy gateway work", "auto", false, false)
+    assert should_auto_ai("jak dojechac na lotnisko krakow", "question", false, false)
+    assert !should_auto_ai("github", "auto", false, false)
+    assert !should_auto_ai("2+2", "auto", false, true)
+    assert !should_auto_ai("how does it work", "manual", false, false)
+    assert should_auto_ai("anything", "manual", true, false)
+
+    let oai = r##"{"choices":[{"delta":{"content":"Hello"}}]}"##
+    assert extract_llm_delta(oai, false) is .Some(t) && t == "Hello"
+
+    let anth = r##"{"type":"content_block_delta","delta":{"type":"text_delta","text":"World"}}"##
+    assert extract_llm_delta(anth, true) is .Some(t) && t == "World"
+}
+
+test "SSRF checks reject private hosts and HMAC proxy signatures verify" {
+    assert is_safe_domain("kubernetes.io")
+    assert !is_safe_domain("localhost")
+    assert !is_safe_domain("app.svc.cluster.local")
+    assert !is_safe_public_url("http://127.0.0.1:8080/secret")
+    assert !is_safe_public_url("http://192.168.69.1/admin")
+    assert !is_safe_public_url("http://agentgateway.ai.svc.cluster.local:8080/v1")
+    assert is_safe_public_url("https://upload.wikimedia.org/wikipedia/commons/test.png")
+
+    let tok1 = hmac_token("s3cr3t", "https://example.com/a.png")
+    let tok2 = hmac_token("s3cr3t", "https://example.com/a.png")
+    let tok3 = hmac_token("s3cr3t", "https://example.com/b.png")
+    assert tok1.len() == 32u64
+    assert ct_eq_str(tok1, tok2)
+    assert !ct_eq_str(tok1, tok3)
+}
+
+test "SQLite store persists rules, settings, bangs, and custom LLM profiles" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("search-test-")?
+        defer { tmp.close() ?? () }
+        let cfg = BootConfig { data_dir: tmp.path().clone() }
+        let st = Store.open(cfg)
+        st.set_domain_rule("example.org", "pin", "test")
+        st.upsert_bang(Bang { trigger: "myb", name: "My Bang", url_template: "https://example.org/?q={q}" })
+        st.upsert_llm_profile(LlmProfile {
+            id: "custom-local",
+            name: "Custom Local",
+            provider: "openai",
+            base_url: "http://127.0.0.1:11434/v1",
+            model: "qwen3:8b",
+        })
+        let s = st.settings.clone()
+        s.active_llm_id = "custom-local"
+        s.ai_mode = "question"
+        st.save_settings(s)
+
+        // Reopen from SQLite and verify everything persisted
+        let st2 = Store.open(cfg)
+        assert st2.settings.active_llm_id == "custom-local"
+        assert st2.settings.ai_mode == "question"
+        assert match_domain_action("example.org", "https://example.org/", st2.rules.view_of()) == DomainAction.Pin
+        assert st2.active_llm() is .Some(p) && p.model == "qwen3:8b"
+        assert st2.custom_bangs.len() == 1u64
+    }
+}

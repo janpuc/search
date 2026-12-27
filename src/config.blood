@@ -1,0 +1,218 @@
+/// Boot configuration, defaults, seeded Kagi Shield rules, Lenses, and LLM presets.
+namespace search
+
+pub fn load_boot_config(args: [str]) -> BootConfig needs { std.sys.Env } {
+    let cfg = BootConfig {}
+    if std.sys.Env.var("SEARCH_HOST") is .Some(v) { if !v.is_empty() { cfg.host = v } }
+    if std.sys.Env.var("SEARCH_PORT") is .Some(v) {
+        if (std.num.parse_u64(v) ?? 0u64) > 0u64 {
+            cfg.port = (std.num.parse_u64(v) ?? 8080u64).to_u16()
+        }
+    }
+    if std.sys.Env.var("SEARCH_PUBLIC_URL") is .Some(v) { if !v.is_empty() { cfg.public_url = v } }
+    if std.sys.Env.var("SEARCH_DATA_DIR") is .Some(v) { cfg.data_dir = v }
+    if std.sys.Env.var("SEARCH_SECRET") is .Some(v) { if !v.is_empty() { cfg.secret = v } }
+    if std.sys.Env.var("SEARCH_WORKERS") is .Some(v) {
+        let n = std.num.parse_u64(v) ?? 16u64
+        if n >= 1u64 && n <= 64u64 { cfg.workers = n }
+    }
+    if std.sys.Env.var("SEARCH_ENGINE_TIMEOUT_MS") is .Some(v) {
+        let n = std.num.parse_u64(v) ?? 2200u64
+        if n >= 400u64 && n <= 15000u64 { cfg.engine_timeout_ms = n }
+    }
+    if std.sys.Env.var("SEARCH_LLM_BASE_URL") is .Some(v) { cfg.llm_base_url = v }
+    if std.sys.Env.var("SEARCH_LLM_API_KEY") is .Some(v) { cfg.llm_api_key = v }
+    if std.sys.Env.var("SEARCH_LLM_MODEL") is .Some(v) { cfg.llm_model = v }
+    if std.sys.Env.var("SEARCH_LLM_PROVIDER") is .Some(v) { if !v.is_empty() { cfg.llm_provider = v } }
+    if std.sys.Env.var("SEARCH_LLM_MODE") is .Some(v) { if !v.is_empty() { cfg.llm_mode = v } }
+    if std.sys.Env.var("SEARCH_RERANKER_URL") is .Some(v) { cfg.reranker_url = v }
+    if std.sys.Env.var("SEARCH_RERANKER_MODEL") is .Some(v) { if !v.is_empty() { cfg.reranker_model = v } }
+    if std.sys.Env.var("SEARCH_RERANKER_ENABLED") is .Some(v) {
+        cfg.reranker_enabled = v == "true" || v == "1" || v == "yes"
+    }
+    if std.sys.Env.var("SEARCH_BRAVE_API_KEY") is .Some(v) { cfg.brave_api_key = v }
+    if std.sys.Env.var("SEARCH_INSTANCE_NAME") is .Some(v) { if !v.is_empty() { cfg.instance_name = v } }
+
+    // CLI flag overrides
+    let i: u64 = 0u64
+    while i < args.len {
+        let a = args[i]
+        if (a == "--port" || a == "-p") && i + 1u64 < args.len {
+            let p = std.num.parse_u64(args[i + 1u64]) ?? 8080u64
+            if p <= 65535u64 { cfg.port = p.to_u16() }
+            i += 2u64
+        } else if a == "--host" && i + 1u64 < args.len {
+            cfg.host = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--data-dir" && i + 1u64 < args.len {
+            cfg.data_dir = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--public-url" && i + 1u64 < args.len {
+            cfg.public_url = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    cfg
+}
+
+/// Default domain priority rules matching Janek's SearXNG settings.yaml.
+pub fn default_domain_rules() -> Vec<DomainRule> {
+    [
+        DomainRule { pattern: "*/blog/*", action: "raise", note: "Independent blogs" },
+        DomainRule { pattern: "wikipedia.org", action: "raise", note: "Reference" },
+        DomainRule { pattern: "github.com", action: "raise", note: "Source & issues" },
+        DomainRule { pattern: "reddit.com", action: "raise", note: "Discussions" },
+        DomainRule { pattern: "docker.com", action: "raise", note: "Containers" },
+        DomainRule { pattern: "kubernetes.io", action: "raise", note: "Kubernetes docs" },
+        DomainRule { pattern: "developer.mozilla.org", action: "raise", note: "MDN" },
+        DomainRule { pattern: "archlinux.org", action: "raise", note: "Arch Wiki" },
+        DomainRule { pattern: "stackoverflow.com", action: "raise", note: "Q&A" },
+        DomainRule { pattern: "askubuntu.com", action: "raise", note: "Linux Q&A" },
+        DomainRule { pattern: "superuser.com", action: "raise", note: "Sysadmin Q&A" },
+        DomainRule { pattern: "news.ycombinator.com", action: "raise", note: "HN discussions" },
+        DomainRule { pattern: "pinterest.*", action: "lower", note: "Noise" },
+        DomainRule { pattern: "quora.com", action: "lower", note: "Paywalled Q&A" },
+        DomainRule { pattern: "fandom.com", action: "lower", note: "Ad-heavy wikis" },
+        DomainRule { pattern: "w3schools.com", action: "lower", note: "Prefer MDN" },
+        DomainRule { pattern: "geeksforgeeks.org", action: "lower", note: "SEO farms" },
+    ]
+}
+
+/// Built-in Kagi-style Search Lenses.
+pub fn default_lenses() -> Vec<Lens> {
+    [
+        Lens {
+            id: "dev",
+            name: "Dev & Docs",
+            description: "Code, official documentation, blogs, and engineering Q&A",
+            include_domains: ["github.com", "stackoverflow.com", "developer.mozilla.org", "kubernetes.io", "archlinux.org", "docs.rs", "pkg.go.dev", "docs.python.org", "*/blog/*"],
+            exclude_domains: ["w3schools.com", "geeksforgeeks.org", "pinterest.*"],
+            engines: ["bing", "github", "stackoverflow", "mdn", "archwiki", "hn", "crates"],
+            lang: "en",
+            builtin: true,
+        },
+        Lens {
+            id: "forums",
+            name: "Forums",
+            description: "Human discussions on Reddit, Hacker News, and StackExchange",
+            include_domains: ["reddit.com", "news.ycombinator.com", "lobste.rs", "stackoverflow.com", "superuser.com", "serverfault.com", "askubuntu.com"],
+            exclude_domains: [],
+            engines: ["bing", "hn", "stackoverflow"],
+            lang: "",
+            builtin: true,
+        },
+        Lens {
+            id: "homelab",
+            name: "Homelab & K8s",
+            description: "Kubernetes, Talos, Flux, Cilium, Envoy, Linux, and self-hosting",
+            include_domains: ["kubernetes.io", "talos.dev", "fluxcd.io", "cilium.io", "envoyproxy.io", "github.com", "reddit.com", "archlinux.org", "kubesearch.dev", "*/blog/*"],
+            exclude_domains: [],
+            engines: ["bing", "github", "stackoverflow", "archwiki", "hn"],
+            lang: "en",
+            builtin: true,
+        },
+        Lens {
+            id: "pl",
+            name: "Polska (PL)",
+            description: "Polish language results, Wikipedia PL, and .pl sources",
+            include_domains: ["pl.wikipedia.org", "*.pl"],
+            exclude_domains: [],
+            engines: ["bing", "wikipedia_pl", "gnews"],
+            lang: "pl",
+            builtin: true,
+        },
+        Lens {
+            id: "academic",
+            name: "Academic",
+            description: "Papers, encyclopedias, RFCs, and open-access research",
+            include_domains: ["wikipedia.org", "arxiv.org", "semanticscholar.org", "doi.org", "ietf.org", "rfc-editor.org", "scholar.google.com"],
+            exclude_domains: [],
+            engines: ["bing", "wikipedia", "wikipedia_pl"],
+            lang: "",
+            builtin: true,
+        },
+    ]
+}
+
+/// Default pluggable LLM presets (pre-wired for home-ops agentgateway + custom BYO LLM).
+pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
+    let profiles: Vec<LlmProfile> = []
+    if !cfg.llm_base_url.is_empty() && !cfg.llm_model.is_empty() {
+        profiles.push(LlmProfile {
+            id: "default",
+            name: "Configured LLM (${cfg.llm_model})",
+            provider: cfg.llm_provider.clone(),
+            base_url: cfg.llm_base_url.clone(),
+            api_key: cfg.llm_api_key.clone(),
+            model: cfg.llm_model.clone(),
+            temperature: 0.2,
+            max_tokens: 900u32,
+            system_prompt: "",
+        })
+    } else {
+        profiles.push(LlmProfile {
+            id: "default",
+            name: "Agentgateway Fast (DeepSeek Flash)",
+            provider: "openai",
+            base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+            api_key: cfg.llm_api_key.clone(),
+            model: "alibaba/deepseek-v4.1-flash",
+            temperature: 0.2,
+            max_tokens: 900u32,
+            system_prompt: "",
+        })
+    }
+    profiles.push(LlmProfile {
+        id: "local-qwen",
+        name: "Local GPU (llama.blood Qwen3 1.7B)",
+        provider: "openai",
+        base_url: "http://qwen3-1-7b.ai.svc.cluster.local:8080/v1",
+        api_key: "",
+        model: "qwen3-1.7b",
+        temperature: 0.2,
+        max_tokens: 700u32,
+        system_prompt: "",
+    })
+    profiles.push(LlmProfile {
+        id: "gemini-flash",
+        name: "Agentgateway Gemini Flash Lite",
+        provider: "openai",
+        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+        api_key: cfg.llm_api_key.clone(),
+        model: "gemini/gemini-3.5-flash-lite",
+        temperature: 0.2,
+        max_tokens: 900u32,
+        system_prompt: "",
+    })
+    profiles.push(LlmProfile {
+        id: "claude-haiku",
+        name: "Agentgateway Claude Haiku",
+        provider: "openai",
+        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+        api_key: cfg.llm_api_key.clone(),
+        model: "anthropic/claude-haiku-5-5",
+        temperature: 0.2,
+        max_tokens: 900u32,
+        system_prompt: "",
+    })
+    profiles
+}
+
+pub fn default_settings(cfg: BootConfig) -> AppSettings {
+    AppSettings {
+        active_llm_id: "default",
+        ai_mode: cfg.llm_mode.clone(),
+        reranker_enabled: cfg.reranker_enabled,
+        reranker_url: cfg.reranker_url.clone(),
+        reranker_model: cfg.reranker_model.clone(),
+        default_lang: "all",
+        results_new_tab: true,
+        theme: "auto",
+        show_engine_badges: true,
+        infinite_scroll: true,
+        brave_api_key: cfg.brave_api_key.clone(),
+        custom_system_prompt: "",
+    }
+}

@@ -1,0 +1,628 @@
+/// Fast low-allocation string, URL, HTML, Base64, crypto, and JSON utilities.
+namespace search
+
+/// Lowercase ASCII bytes only (UTF-8 safe).
+pub fn lower_ascii(s: str) -> str {
+    let bs: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bs.len)
+    for i in 0u64..bs.len {
+        let b = bs[i]
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn is_ascii_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+pub fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+pub fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_digit(b) || is_ascii_alpha(b)
+}
+
+pub fn hex_nibble(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 65u8 && b <= 70u8 { return b - 55u8 }
+    if b >= 97u8 && b <= 102u8 { return b - 87u8 }
+    255u8
+}
+
+pub fn hex_char(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+pub fn hex_encode(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len * 2u64)
+    for i in 0u64..data.len {
+        let b = data[i]
+        out.push_byte(hex_char(b >> 4u8))
+        out.push_byte(hex_char(b & 15u8))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest: [u8; 32] = std.crypto.sha256(data)
+    hex_encode(digest)
+}
+
+pub fn blake2s_hex(data: [u8]) -> str {
+    let digest: [u8; 32] = std.crypto.blake2s_256(data)
+    hex_encode(digest)
+}
+
+pub fn blake2b_hex(data: [u8]) -> str {
+    let digest: [u8; 64] = std.crypto.blake2b_512(data)
+    hex_encode(digest)
+}
+
+pub fn hmac_token(secret: str, payload: str) -> str {
+    let kb: [u8] = secret
+    let db: [u8] = payload
+    let mac: [u8; 32] = std.crypto.hmac_sha256(kb, db)
+    // First 16 bytes (32 hex chars) is compact and unforgeable for proxy URLs.
+    let out = std.bytes.Bytes.with_capacity(32u64)
+    for i in 0u64..16u64 {
+        let b = mac[i]
+        out.push_byte(hex_char(b >> 4u8))
+        out.push_byte(hex_char(b & 15u8))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn ct_eq_str(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if ab.len != bb.len { return false }
+    let diff: u8 = 0u8
+    for i in 0u64..ab.len {
+        diff = diff | (ab[i] ^ bb[i])
+    }
+    diff == 0u8
+}
+
+/// Standard URL percent-encoding for query parameter values.
+pub fn url_encode(s: str) -> str {
+    let bs: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bs.len + 16u64)
+    for i in 0u64..bs.len {
+        let b = bs[i]
+        if is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_byte(b)
+        } else if b == 32u8 {
+            out.push_byte('+')
+        } else {
+            out.push_byte('%')
+            let hi = b >> 4u8
+            let lo = b & 15u8
+            out.push_byte(if hi < 10u8 { 48u8 + hi } else { 55u8 + hi })
+            out.push_byte(if lo < 10u8 { 48u8 + lo } else { 55u8 + lo })
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Percent-decoding (`+` becomes space when `plus_as_space` is true).
+pub fn url_decode(s: str, plus_as_space: bool = true) -> str {
+    let bs: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bs.len)
+    let i: u64 = 0u64
+    while i < bs.len {
+        let b = bs[i]
+        if plus_as_space && b == '+' {
+            out.push_byte(32u8)
+            i += 1u64
+        } else if b == '%' && i + 2u64 < bs.len {
+            let h = hex_nibble(bs[i + 1u64])
+            let l = hex_nibble(bs[i + 2u64])
+            if h < 16u8 && l < 16u8 {
+                out.push_byte((h << 4u8) | l)
+                i += 3u64
+            } else {
+                out.push_byte(b)
+                i += 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Parse URL query string (`a=1&b=two`) into a Map (last wins, decoded).
+pub fn parse_query_params(raw_query: [u8]) -> Map<str, str> {
+    let params = Map.new<str, str>()
+    let q = std.text.from_utf8_slice(raw_query) ?? ""
+    if q.is_empty() { return params }
+    for part in q.split("&") {
+        if part.is_empty() { continue }
+        match try { part.find("=")? } {
+            .Ok(eq) => {
+                let k = url_decode(part[0u64..eq].clone(), true)
+                let v = url_decode(part[eq + 1u64..part.len()].clone(), true)
+                params.insert(k, v)
+            },
+            .Err(_) => {
+                let k = url_decode(part.clone(), true)
+                params.insert(k, "")
+            },
+        }
+    }
+    params
+}
+
+/// HTML escape into a `Bytes` buffer with zero intermediate String allocation.
+pub fn push_html_escaped(mut out: std.bytes.Bytes, s: str) {
+    let bs: [u8] = s
+    let start: u64 = 0u64
+    for i in 0u64..bs.len {
+        let b = bs[i]
+        let esc: str = match b {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            '\'' => "&#39;"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > start { out.push_bytes(bs[start..i]) }
+            out.push_str(esc)
+            start = i + 1u64
+        }
+    }
+    if start < bs.len { out.push_bytes(bs[start..bs.len]) }
+}
+
+pub fn html_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    push_html_escaped(mut out, s)
+    out.to_str() ?? ""
+}
+
+/// Decode common HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&apos;`, `&nbsp;`, numeric `&#...;` and `&#x...;`).
+pub fn html_unescape(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let bs: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bs.len)
+    let i: u64 = 0u64
+    while i < bs.len {
+        if bs[i] == '&' {
+            let semi: u64 = i + 1u64
+            let limit: u64 = std.num.min(bs.len, i + 12u64)
+            while semi < limit && bs[semi] != ';' && bs[semi] != '&' {
+                semi += 1u64
+            }
+            if semi < limit && bs[semi] == ';' {
+                let ent: view str = s[i + 1u64..semi]
+                let handled = true
+                if ent == "amp" { out.push_byte('&') }
+                else if ent == "lt" { out.push_byte('<') }
+                else if ent == "gt" { out.push_byte('>') }
+                else if ent == "quot" { out.push_byte('"') }
+                else if ent == "apos" || ent == "#39" || ent == "#x27" { out.push_byte('\'') }
+                else if ent == "nbsp" || ent == "#160" { out.push_byte(32u8) }
+                else if ent == "mdash" || ent == "#8212" { out.push_str(" - ") }
+                else if ent == "ndash" || ent == "#8211" { out.push_str("-") }
+                else if ent == "hellip" || ent == "#8230" { out.push_str("...") }
+                else if ent == "middot" || ent == "#183" { out.push_str(" · ") }
+                else if ent == "rsquo" || ent == "#8217" { out.push_byte('\'') }
+                else if ent == "lsquo" || ent == "#8216" { out.push_byte('\'') }
+                else if ent == "rdquo" || ent == "#8221" { out.push_byte('"') }
+                else if ent == "ldquo" || ent == "#8220" { out.push_byte('"') }
+                else if ent.starts_with("#x") || ent.starts_with("#X") {
+                    let cp = parse_hex_u32(ent[2u64..ent.len()])
+                    if cp > 0u32 && cp <= 0x10FFFFu32 {
+                        push_utf8_codepoint(mut out, cp)
+                    } else { handled = false }
+                } else if ent.starts_with("#") {
+                    let cp = (std.num.parse_u64(ent[1u64..ent.len()].clone()) ?? 0u64).to_u32()
+                    if cp > 0u32 && cp <= 0x10FFFFu32 {
+                        push_utf8_codepoint(mut out, cp)
+                    } else { handled = false }
+                } else {
+                    handled = false
+                }
+                if handled {
+                    i = semi + 1u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(bs[i])
+        i += 1u64
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn parse_hex_u32(s: view str) -> u32 {
+    let bs: [u8] = s
+    if bs.len == 0u64 || bs.len > 8u64 { return 0u32 }
+    let acc: u32 = 0u32
+    for i in 0u64..bs.len {
+        let d = hex_nibble(bs[i])
+        if d >= 16u8 { return 0u32 }
+        acc = (acc << 4u32) | d.to_u32()
+    }
+    acc
+}
+
+pub fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0x10FFFFu32 {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+/// Strip HTML tags, decode entities, and collapse whitespace.
+pub fn strip_html_tags(s: str) -> str {
+    let bs: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bs.len)
+    let in_tag = false
+    let prev_space = true
+    for i in 0u64..bs.len {
+        let b = bs[i]
+        if b == '<' {
+            in_tag = true
+        } else if b == '>' {
+            in_tag = false
+            if !prev_space {
+                out.push_byte(32u8)
+                prev_space = true
+            }
+        } else if !in_tag {
+            if is_ascii_space(b) {
+                if !prev_space {
+                    out.push_byte(32u8)
+                    prev_space = true
+                }
+            } else {
+                out.push_byte(b)
+                prev_space = false
+            }
+        }
+    }
+    let text = out.to_str() ?? ""
+    html_unescape(text).trim()
+}
+
+/// Base64 encode (standard alphabet with `=` padding).
+pub fn base64_encode(data: [u8]) -> str {
+    let tbl: [u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.with_capacity(((data.len + 2u64) / 3u64) * 4u64)
+    let i: u64 = 0u64
+    while i + 3u64 <= data.len {
+        let n: u32 = (data[i].to_u32() << 16u32) | (data[i + 1u64].to_u32() << 8u32) | data[i + 2u64].to_u32()
+        out.push_byte(tbl[((n >> 18u32) & 63u32).to_u64()])
+        out.push_byte(tbl[((n >> 12u32) & 63u32).to_u64()])
+        out.push_byte(tbl[((n >> 6u32) & 63u32).to_u64()])
+        out.push_byte(tbl[(n & 63u32).to_u64()])
+        i += 3u64
+    }
+    let rem = data.len - i
+    if rem == 1u64 {
+        let n: u32 = data[i].to_u32() << 16u32
+        out.push_byte(tbl[((n >> 18u32) & 63u32).to_u64()])
+        out.push_byte(tbl[((n >> 12u32) & 63u32).to_u64()])
+        out.push_byte('=')
+        out.push_byte('=')
+    } else if rem == 2u64 {
+        let n: u32 = (data[i].to_u32() << 16u32) | (data[i + 1u64].to_u32() << 8u32)
+        out.push_byte(tbl[((n >> 18u32) & 63u32).to_u64()])
+        out.push_byte(tbl[((n >> 12u32) & 63u32).to_u64()])
+        out.push_byte(tbl[((n >> 6u32) & 63u32).to_u64()])
+        out.push_byte('=')
+    }
+    out.to_str() ?? ""
+}
+
+priv fn b64_val(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { return b - 65u8 }
+    if b >= 97u8 && b <= 122u8 { return b - 71u8 }
+    if b >= 48u8 && b <= 57u8 { return b + 4u8 }
+    if b == '+' || b == '-' { return 62u8 }
+    if b == '/' || b == '_' { return 63u8 }
+    255u8
+}
+
+/// Decode standard or URL-safe Base64 (with or without padding).
+pub fn base64_decode(s: str) -> Vec<u8> {
+    let bs: [u8] = s
+    let out = std.bytes.Bytes.with_capacity((bs.len * 3u64) / 4u64 + 4u64)
+    let buf: u32 = 0u32
+    let bits: u32 = 0u32
+    for i in 0u64..bs.len {
+        let b = bs[i]
+        if b == '=' || is_ascii_space(b) { continue }
+        let v = b64_val(b)
+        if v == 255u8 { continue }
+        buf = (buf << 6u32) | v.to_u32()
+        bits += 6u32
+        if bits >= 8u32 {
+            bits -= 8u32
+            out.push_byte(((buf >> bits) & 255u32).to_u8())
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Unwrap Bing's `/ck/a?...&u=a1<base64url>` redirect URLs to their real target.
+pub fn unwrap_bing_url(raw: str) -> str {
+    let url = html_unescape(raw)
+    if !url.contains("bing.com/ck/a") { return url }
+    let idx = try { url.find("&u=a1")? } catch { _ => return url }
+    let start = idx + 5u64
+    let end = try { url.find_from("&", start)? } catch { _ => url.len() }
+    if end <= start { return url }
+    let decoded = base64_decode(url[start..end].clone())
+    let target = std.text.from_utf8(decoded) ?? ""
+    if target.starts_with("http://") || target.starts_with("https://") {
+        target
+    } else {
+        url
+    }
+}
+
+/// Check if a query param key is a tracking parameter to strip.
+priv fn is_tracker_param(key_lower: str) -> bool {
+    if key_lower.starts_with("utm_") || key_lower.starts_with("mtm_") || key_lower.starts_with("pk_") || key_lower.starts_with("ga_") || key_lower.starts_with("hsa_") || key_lower.starts_with("_hs") {
+        return true
+    }
+    match key_lower {
+        "fbclid" | "gclid" | "gbraid" | "wbraid" | "dclid" | "msclkid" | "yclid"
+        | "mc_cid" | "mc_eid" | "igshid" | "si" | "s" | "ref_src" | "ref_url"
+        | "spm" | "mkt_tok" | "vero_id" | "oly_anon_id" | "oly_enc_id"
+        | "wickedid" | "twclid" | "ttclid" | "li_fat_id" | "epik" | "_gl"
+        | "guccounter" | "guce_referrer" | "guce_referrer_sig" | "fclid" => true
+        _ => false
+    }
+}
+
+/// Remove tracking query parameters and unwrap engine redirects.
+pub fn strip_trackers(raw_url: str) -> str {
+    let url = unwrap_bing_url(raw_url.trim())
+    // Also unwrap DuckDuckGo /l/?uddg=... redirects
+    if url.contains("duckduckgo.com/l/?") {
+        if try { url.find("uddg=")? } is .Ok(pos) {
+            let start = pos + 5u64
+            let end = try { url.find_from("&", start)? } catch { _ => url.len() }
+            let target = url_decode(url[start..end].clone(), false)
+            if target.starts_with("http://") || target.starts_with("https://") {
+                url = target
+            }
+        }
+    }
+    let qpos = try { url.find("?")? } catch { _ => return url }
+    let hash_pos = try { url.find_from("#", qpos)? } catch { _ => url.len() }
+    let base: str = url[0u64..qpos].clone()
+    let qstr: str = url[qpos + 1u64..hash_pos].clone()
+    let frag: str = url[hash_pos..url.len()].clone()
+    let kept: Vec<str> = []
+    let stripped_any = false
+    for part in qstr.split("&") {
+        if part.is_empty() { continue }
+        let key = match try { part.find("=")? } {
+            .Ok(eq) => lower_ascii(part[0u64..eq].clone())
+            .Err(_) => lower_ascii(part.clone())
+        }
+        if is_tracker_param(key) {
+            stripped_any = true
+        } else {
+            kept.push(part.clone())
+        }
+    }
+    if !stripped_any { return url }
+    let out = std.bytes.Bytes.with_capacity(url.len())
+    out.push_str(base)
+    if kept.len() > 0u64 {
+        out.push_byte('?')
+        for i in 0u64..kept.len() {
+            if i > 0u64 { out.push_byte('&') }
+            out.push_str(kept[i])
+        }
+    }
+    out.push_str(frag)
+    out.to_str() ?? url
+}
+
+/// Extract lowercase host/domain without `www.` prefix.
+pub fn extract_domain(url: str) -> str {
+    try {
+        let u = std.url.parse_view(url)?
+        let h = lower_ascii(u.host.to_owned())
+        if h.starts_with("www.") && h.len() > 4u64 { h[4u64..h.len()].clone() } else { h }
+    } catch { _ => "" }
+}
+
+/// Pretty Kagi-style display breadcrumb (`kubernetes.io › docs › concepts › ingress`).
+pub fn format_display_url(url: str) -> str {
+    try {
+        let u = std.url.parse_view(url)?
+        let host = lower_ascii(u.host.to_owned())
+        if host.starts_with("www.") && host.len() > 4u64 { host = host[4u64..host.len()].clone() }
+        let out = std.bytes.Bytes.with_capacity(url.len() + 16u64)
+        out.push_str(host)
+        let path = url_decode(u.path.to_owned(), false)
+        if path.len() > 1u64 {
+            let segs = 0u32
+            for seg in path.split("/") {
+                if seg.is_empty() { continue }
+                if segs >= 4u32 {
+                    out.push_str(" › ...")
+                    break
+                }
+                out.push_str(" › ")
+                if seg.len() > 32u64 {
+                    let cut = seg.floor_char_boundary(29u64)
+                    out.push_str(seg[0u64..cut])
+                    out.push_str("...")
+                } else {
+                    out.push_str(seg)
+                }
+                segs += 1u32
+            }
+        }
+        out.to_str() ?? host
+    } catch { _ => url.clone() }
+}
+
+/// Canonical URL key for cross-engine deduplication (scheme-insensitive, no www., no trailing slash, no fragment).
+pub fn canonical_url(url: str) -> str {
+    let cleaned = strip_trackers(url)
+    try {
+        let u = std.url.parse_view(cleaned)?
+        let host = lower_ascii(u.host.to_owned())
+        if host.starts_with("www.") && host.len() > 4u64 { host = host[4u64..host.len()].clone() }
+        let path = u.path.to_owned()
+        while path.len() > 1u64 && path.ends_with("/") {
+            path = path[0u64..path.len() - 1u64].clone()
+        }
+        let out = std.bytes.Bytes.with_capacity(cleaned.len())
+        out.push_str(host)
+        out.push_str(path)
+        if u.query is .Some(q) {
+            if !q.is_empty() {
+                out.push_byte('?')
+                out.push_str(q)
+            }
+        }
+        out.to_str() ?? cleaned
+    } catch { _ => lower_ascii(cleaned) }
+}
+
+/// Append a JSON-quoted string into `out`.
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let bs: [u8] = s
+    let start: u64 = 0u64
+    for i in 0u64..bs.len {
+        let b = bs[i]
+        if b == '"' || b == '\\' || b < 32u8 {
+            if i > start { out.push_bytes(bs[start..i]) }
+            if b == '"' { out.push_str("\\\"") }
+            else if b == '\\' { out.push_str("\\\\") }
+            else if b == 10u8 { out.push_str("\\n") }
+            else if b == 13u8 { out.push_str("\\r") }
+            else if b == 9u8 { out.push_str("\\t") }
+            else {
+                out.push_str("\\u00")
+                out.push_byte(hex_char(b >> 4u8))
+                out.push_byte(hex_char(b & 15u8))
+            }
+            start = i + 1u64
+        }
+    }
+    if start < bs.len { out.push_bytes(bs[start..bs.len]) }
+    out.push_byte('"')
+}
+
+/// Format an `f64` cleanly (strips trailing `.000000` zeros).
+pub fn format_f64_clean(v: f64) -> str {
+    if std.f64.is_nan(v) { return "NaN" }
+    if std.f64.is_infinite(v) { return if v < 0.0 { "-Infinity" } else { "Infinity" } }
+    let neg = v < 0.0
+    let a = if neg { -v } else { v }
+    if a == 0.0 { return "0" }
+    // If near-integer and fits in i64
+    if a < 1_000_000_000_000.0 {
+        let rounded = std.f64.floor(a + 0.5)
+        let diff = if a > rounded { a - rounded } else { rounded - a }
+        if diff < 0.000000001 {
+            let n: u64 = rounded.to_u64()
+            return if neg { "-$n" } else { "$n" }
+        }
+        // Up to 6 decimal places, trim trailing zeros
+        let scaled = std.f64.floor(a * 1_000_000.0 + 0.5)
+        let whole: u64 = (scaled / 1_000_000.0).to_u64()
+        let frac: u64 = scaled.to_u64() - whole * 1_000_000u64
+        if frac == 0u64 {
+            return if neg { "-$whole" } else { "$whole" }
+        }
+        let fstr = "$frac"
+        while fstr.len() < 6u64 { fstr = "0$fstr" }
+        while fstr.ends_with("0") && fstr.len() > 1u64 {
+            fstr = fstr[0u64..fstr.len() - 1u64].clone()
+        }
+        return if neg { "-$whole.$fstr" } else { "$whole.$fstr" }
+    }
+    std.text.show(v)
+}
+
+/// Tokenize text into lowercase alphanumeric words (len >= 2) for matching & scoring.
+pub fn split_tokens(s: str) -> Vec<str> {
+    let lo = lower_ascii(s)
+    let bs: [u8] = lo
+    let out: Vec<str> = []
+    let start: u64 = 0u64
+    let in_tok = false
+    for i in 0u64..bs.len {
+        let b = bs[i]
+        let ok = is_ascii_alnum(b) || b >= 128u8
+        if ok && !in_tok {
+            start = i
+            in_tok = true
+        } else if !ok && in_tok {
+            if i - start >= 2u64 { out.push(lo[start..i].clone()) }
+            in_tok = false
+        }
+    }
+    if in_tok && bs.len - start >= 2u64 {
+        out.push(lo[start..bs.len].clone())
+    }
+    out
+}
+
+/// Match a domain or full URL against a Kagi-style pattern:
+/// - `github.com` matches `github.com` and `*.github.com`
+/// - `pinterest.*` matches `pinterest.com`, `pinterest.pl`, `www.pinterest.co.uk`
+/// - `*/blog/*` matches any URL containing `/blog/`
+pub fn domain_pattern_matches(pattern: str, domain: str, url: str) -> bool {
+    let p = lower_ascii(pattern.trim())
+    if p.is_empty() { return false }
+    if p.contains("/") {
+        let u = lower_ascii(url)
+        let needle = p.replace("*", "")
+        return !needle.is_empty() && u.contains(needle)
+    }
+    let d = lower_ascii(domain)
+    if p.ends_with(".*") {
+        let prefix = p[0u64..p.len() - 2u64].clone()
+        return d.starts_with("$prefix.") || d.contains(".$prefix.")
+    }
+    if p.starts_with("*.") {
+        let suf = p[2u64..p.len()].clone()
+        return d == suf || d.ends_with(".$suf")
+    }
+    d == p || d.ends_with(".$p")
+}
+
+/// Truncate UTF-8 string cleanly at `max_bytes` adding `...`.
+pub fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(if max_bytes > 3u64 { max_bytes - 3u64 } else { max_bytes })
+    "${s[0u64..cut]}..."
+}

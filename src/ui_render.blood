@@ -1,0 +1,638 @@
+/// Zero-overhead HTML renderer, SearXNG-compatible JSON API serializer, and OpenSearch XML.
+namespace search
+
+priv const ICON_SEARCH: str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg>"
+priv const ICON_SPARKLE: str = "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z\"/></svg>"
+priv const ICON_SHIELD: str = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/></svg>"
+priv const ICON_GEAR: str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg>"
+priv const ICON_PULSE: str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M22 12h-4l-3 9L9 3l-3 9H2\"/></svg>"
+
+priv fn push_doc_head(mut b: std.bytes.Bytes, title: str, theme: str, instance_name: str) {
+    b.push_str("<!DOCTYPE html><html lang=\"en\" data-theme=\"")
+    push_html_escaped(mut b, theme)
+    b.push_str("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+    b.push_str("<title>")
+    push_html_escaped(mut b, title)
+    b.push_str("</title>")
+    b.push_str("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">")
+    b.push_str("<link rel=\"search\" type=\"application/opensearchdescription+xml\" title=\"")
+    push_html_escaped(mut b, instance_name)
+    b.push_str("\" href=\"/opensearch.xml\">")
+    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css\">")
+    b.push_str("</head><body>")
+}
+
+priv fn push_modals(mut b: std.bytes.Bytes) {
+    // Kagi Shield Popover
+    b.push_str("<div id=\"shield-pop\" class=\"shield-pop\"><div id=\"shield-pop-dom\" class=\"shield-pop-dom\"></div><div class=\"shield-opts\">")
+    b.push_str("<button class=\"shield-opt\" data-act=\"pin\">Pin</button>")
+    b.push_str("<button class=\"shield-opt\" data-act=\"raise\">Raise</button>")
+    b.push_str("<button class=\"shield-opt\" data-act=\"normal\">Normal</button>")
+    b.push_str("<button class=\"shield-opt\" data-act=\"lower\">Lower</button>")
+    b.push_str("<button class=\"shield-opt danger\" data-act=\"block\">Block</button>")
+    b.push_str("</div></div>")
+
+    // Settings Modal
+    b.push_str("<div id=\"settings-modal\" class=\"modal-backdrop\"><div class=\"modal\">")
+    b.push_str("<div class=\"modal-head\"><h2>Search Settings</h2><button id=\"close-settings\" class=\"icon-btn\" aria-label=\"Close\">✕</button></div>")
+    b.push_str("<div class=\"modal-tabs\">")
+    b.push_str("<button class=\"mtab active\" data-tab=\"ai\">AI &amp; LLM</button>")
+    b.push_str("<button class=\"mtab\" data-tab=\"shield\">Kagi Shield</button>")
+    b.push_str("<button class=\"mtab\" data-tab=\"bangs\">Bangs</button>")
+    b.push_str("<button class=\"mtab\" data-tab=\"general\">Preferences</button>")
+    b.push_str("</div><div class=\"modal-body\">")
+
+    // Pane: AI & Pluggable LLM
+    b.push_str("<div id=\"pane-ai\" class=\"mpane\">")
+    b.push_str("<div class=\"field\"><label>AI Overview Trigger Mode</label><select id=\"cfg-ai-mode\">")
+    b.push_str("<option value=\"auto\">Auto (questions and multi-word queries)</option>")
+    b.push_str("<option value=\"question\">Questions only (ends with ? or what/how/why/jak)</option>")
+    b.push_str("<option value=\"manual\">Manual (click button or press 'a')</option>")
+    b.push_str("<option value=\"off\">Off</option>")
+    b.push_str("</select></div>")
+    b.push_str("<div class=\"field\"><label>Configured LLM Endpoints</label><div id=\"llm-list\"></div><div id=\"llm-test-out\" style=\"font-size:0.78rem;color:var(--ctp-subtext0);margin-top:0.25rem\"></div></div>")
+    b.push_str("<form id=\"add-llm-form\" style=\"border-top:1px solid var(--ctp-surface0);padding-top:0.85rem;margin-top:0.85rem\">")
+    b.push_str("<div style=\"font-size:0.84rem;font-weight:600;margin-bottom:0.55rem\">Plug in Custom LLM</div>")
+    b.push_str("<div class=\"field-grid\">")
+    b.push_str("<div class=\"field\"><label>Name</label><input id=\"new-llm-name\" placeholder=\"My Custom LLM\" required></div>")
+    b.push_str("<div class=\"field\"><label>API Format</label><select id=\"new-llm-provider\"><option value=\"openai\">OpenAI-compatible (/v1/chat/completions)</option><option value=\"anthropic\">Anthropic (/v1/messages)</option></select></div>")
+    b.push_str("<div class=\"field\"><label>Base URL</label><input id=\"new-llm-url\" placeholder=\"http://agentgateway.ai.svc.cluster.local:8080/v1\" required></div>")
+    b.push_str("<div class=\"field\"><label>Model ID</label><input id=\"new-llm-model\" placeholder=\"alibaba/deepseek-v4.1-flash\" required></div>")
+    b.push_str("</div>")
+    b.push_str("<div class=\"field\"><label>API Key (optional for local models)</label><input id=\"new-llm-key\" type=\"password\" placeholder=\"sk-...\"></div>")
+    b.push_str("<button class=\"btn primary\" type=\"submit\">Add LLM Profile</button></form>")
+    b.push_str("<div class=\"field\" style=\"margin-top:0.9rem\"><label>Custom System Prompt (optional)</label><textarea id=\"cfg-sys-prompt\" rows=\"3\" placeholder=\"Leave empty for default grounded citation prompt\"></textarea></div>")
+    b.push_str("</div>")
+
+    // Pane: Kagi Shield
+    b.push_str("<div id=\"pane-shield\" class=\"mpane\" style=\"display:none\">")
+    b.push_str("<form id=\"add-rule-form\" style=\"display:flex;gap:0.45rem;margin-bottom:0.8rem\">")
+    b.push_str("<input id=\"new-rule-pat\" style=\"flex:1;background:var(--ctp-mantle);border:1px solid var(--ctp-surface1);border-radius:9px;padding:0.45rem 0.7rem\" placeholder=\"domain.com or */blog/* or pinterest.*\">")
+    b.push_str("<select id=\"new-rule-act\" style=\"background:var(--ctp-mantle);border:1px solid var(--ctp-surface1);border-radius:9px;padding:0.45rem 0.6rem\"><option value=\"pin\">Pin</option><option value=\"raise\" selected>Raise</option><option value=\"lower\">Lower</option><option value=\"block\">Block</option></select>")
+    b.push_str("<button class=\"btn primary\" type=\"submit\">Add</button></form>")
+    b.push_str("<div id=\"rules-list\"></div></div>")
+
+    // Pane: Bangs
+    b.push_str("<div id=\"pane-bangs\" class=\"mpane\" style=\"display:none\">")
+    b.push_str("<form id=\"add-bang-form\" class=\"field-grid\">")
+    b.push_str("<div class=\"field\"><label>Trigger (without !)</label><input id=\"new-bang-trig\" placeholder=\"argocd\"></div>")
+    b.push_str("<div class=\"field\"><label>Name</label><input id=\"new-bang-name\" placeholder=\"ArgoCD Docs\"></div>")
+    b.push_str("<div class=\"field\" style=\"grid-column:1/-1\"><label>URL Template (use {q})</label><input id=\"new-bang-url\" placeholder=\"https://argo-cd.readthedocs.io/en/stable/?q={q}\"></div>")
+    b.push_str("<div><button class=\"btn primary\" type=\"submit\">Add Custom Bang</button></div></form>")
+    b.push_str("<div id=\"bangs-list\" style=\"margin-top:0.8rem\"></div></div>")
+
+    // Pane: General / Reranker / Preferences
+    b.push_str("<div id=\"pane-general\" class=\"mpane\" style=\"display:none\">")
+    b.push_str("<div class=\"field-grid\">")
+    b.push_str("<div class=\"field\"><label>Theme</label><select id=\"cfg-theme\"><option value=\"auto\">Auto (Catppuccin Latte / Mocha)</option><option value=\"light\">Catppuccin Latte (Light)</option><option value=\"dark\">Catppuccin Mocha (Dark)</option></select></div>")
+    b.push_str("<div class=\"field\"><label>Default Language</label><select id=\"cfg-lang\"><option value=\"all\">All (EN + PL)</option><option value=\"en\">English</option><option value=\"pl\">Polish</option></select></div>")
+    b.push_str("</div>")
+    b.push_str("<div class=\"cfg-row\"><span>Open results in new tab</span><input id=\"cfg-new-tab\" type=\"checkbox\"></div>")
+    b.push_str("<div class=\"cfg-row\"><span>Show quiet engine names under results</span><input id=\"cfg-badges\" type=\"checkbox\"></div>")
+    b.push_str("<div class=\"cfg-row\"><span>Neural GPU Cross-Encoder Reranking (bge-reranker-v2-m3)</span><input id=\"cfg-rerank\" type=\"checkbox\"></div>")
+    b.push_str("<div class=\"field-grid\" style=\"margin-top:0.65rem\">")
+    b.push_str("<div class=\"field\"><label>Reranker URL</label><input id=\"cfg-rerank-url\" placeholder=\"http://bge-reranker-v2-m3.ai.svc.cluster.local:8080/v1\"></div>")
+    b.push_str("<div class=\"field\"><label>Reranker Model</label><input id=\"cfg-rerank-model\" placeholder=\"bge-reranker-v2-m3\"></div>")
+    b.push_str("</div>")
+    b.push_str("<div class=\"field\"><label>Optional Brave Search API Key (BYOK)</label><input id=\"cfg-brave-key\" type=\"password\" placeholder=\"BSA...\"></div>")
+    b.push_str("</div>")
+
+    b.push_str("<div style=\"display:flex;justify-content:flex-end;margin-top:1rem;padding-top:0.85rem;border-top:1px solid var(--ctp-surface0)\"><button id=\"save-settings-btn\" class=\"btn primary\" type=\"button\">Save Settings</button></div>")
+    b.push_str("</div></div></div>")
+
+    // Engine Stats Modal
+    b.push_str("<div id=\"stats-modal\" class=\"modal-backdrop\"><div class=\"modal\" style=\"max-width:620px\">")
+    b.push_str("<div class=\"modal-head\"><h2>Engine Health &amp; Telemetry</h2><button id=\"close-stats\" class=\"icon-btn\" aria-label=\"Close\">✕</button></div>")
+    b.push_str("<div id=\"stats-body\" class=\"modal-body\">Loading...</div></div></div>")
+
+    // Image Lightbox
+    b.push_str("<div id=\"lightbox\" class=\"lightbox\"><img id=\"lb-img\" alt=\"\"><div class=\"lightbox-bar\"><span id=\"lb-title\"></span><a id=\"lb-page\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Visit Page</a><a id=\"lb-raw\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Full Image</a></div></div>")
+
+    b.push_str("<script src=\"/static/app.js\" defer></script></body></html>")
+}
+
+/// Render the clean Kagi-style home page.
+pub fn render_home_html(cfg: BootConfig, settings: AppSettings, lenses: [Lens]) -> str {
+    let b = std.bytes.Bytes.with_capacity(8192u64)
+    push_doc_head(mut b, cfg.instance_name, settings.theme, cfg.instance_name)
+    b.push_str("<div class=\"home-top-actions\">")
+    b.push_str("<button id=\"open-stats\" class=\"icon-btn\" title=\"Engine stats\">$ICON_PULSE</button>")
+    b.push_str("<button id=\"open-settings\" class=\"icon-btn\" title=\"Settings (s)\">$ICON_GEAR</button>")
+    b.push_str("</div>")
+    b.push_str("<main class=\"home-shell\">")
+    b.push_str("<img class=\"home-logo\" src=\"/logo.svg\" alt=\"")
+    push_html_escaped(mut b, cfg.instance_name)
+    b.push_str("\">")
+    b.push_str("<form class=\"home-form\" action=\"/search\" method=\"get\" autocomplete=\"off\">")
+    b.push_str("<div class=\"search-box\">")
+    b.push_str("<input id=\"q\" name=\"q\" type=\"search\" placeholder=\"Search the web, !bangs, math, units, or ask AI...\" autofocus>")
+    b.push_str("<button class=\"icon-btn accent\" type=\"submit\" aria-label=\"Search\">$ICON_SEARCH</button>")
+    b.push_str("</div><ul id=\"ac-list\" class=\"ac-list\"></ul></form>")
+
+    // Quick lens pills
+    b.push_str("<div class=\"home-pills\">")
+    for l in lenses {
+        b.push_str("<a class=\"pill-link\" href=\"/search?lens=")
+        push_html_escaped(mut b, l.id)
+        b.push_str("&q=\">")
+        push_html_escaped(mut b, l.name)
+        b.push_str("</a>")
+    }
+    b.push_str("</div>")
+
+    b.push_str("<div class=\"home-hints\">")
+    b.push_str("<span><code>!ai</code> AI Overview</span>")
+    b.push_str("<span><code>!gh</code> GitHub</span>")
+    b.push_str("<span><code>!k8s</code> Kubernetes</span>")
+    b.push_str("<span><code>!gm</code> Google Maps</span>")
+    b.push_str("<span><code>!am</code> Apple Maps</span>")
+    b.push_str("<span><code>/</code> focus · <code>j/k</code> navigate · <code>s</code> settings</span>")
+    b.push_str("</div></main>")
+    push_modals(mut b)
+    b.to_str() ?? ""
+}
+
+priv fn push_tab(mut b: std.bytes.Bytes, resp: SearchResponse, cat: Category, label: str) {
+    let active = if resp.category == cat { " active" } else { "" }
+    b.push_str("<a class=\"tab-item$active\" href=\"/search?q=")
+    b.push_str(url_encode(resp.query))
+    b.push_str("&categories=")
+    b.push_str(cat.as_str())
+    if !resp.lang.is_empty() && resp.lang != "all" {
+        b.push_str("&language=")
+        b.push_str(url_encode(resp.lang))
+    }
+    if !resp.lens.is_empty() {
+        b.push_str("&lens=")
+        b.push_str(url_encode(resp.lens))
+    }
+    b.push_str("\">")
+    push_html_escaped(mut b, label)
+    b.push_str("</a>")
+}
+
+/// Render the full Kagi-style search results page.
+pub fn render_results_html(
+    cfg: BootConfig,
+    resp: SearchResponse,
+    settings: AppSettings,
+    lenses: [Lens],
+    llm_profiles: [LlmProfile],
+) -> str {
+    let b = std.bytes.Bytes.with_capacity(24_576u64)
+    let page_title = if resp.query.is_empty() { cfg.instance_name.clone() } else { "${resp.query} - ${cfg.instance_name}" }
+    push_doc_head(mut b, page_title, settings.theme, cfg.instance_name)
+
+    // Sticky top header
+    b.push_str("<header class=\"topbar\"><div class=\"topbar-inner\"><div class=\"topbar-row\">")
+    b.push_str("<a class=\"brand-mark\" href=\"/\" title=\"Home\"><img src=\"/favicon.svg\" alt=\"Search\"></a>")
+    b.push_str("<form class=\"topbar-form\" action=\"/search\" method=\"get\" autocomplete=\"off\">")
+    b.push_str("<input type=\"hidden\" name=\"categories\" value=\"${resp.category.as_str()}\">")
+    if !resp.lens.is_empty() {
+        b.push_str("<input type=\"hidden\" name=\"lens\" value=\"")
+        push_html_escaped(mut b, resp.lens)
+        b.push_str("\">")
+    }
+    if !resp.lang.is_empty() && resp.lang != "all" {
+        b.push_str("<input type=\"hidden\" name=\"language\" value=\"")
+        push_html_escaped(mut b, resp.lang)
+        b.push_str("\">")
+    }
+    b.push_str("<div class=\"search-box\"><input id=\"q\" name=\"q\" type=\"search\" value=\"")
+    push_html_escaped(mut b, resp.query)
+    b.push_str("\" placeholder=\"Search...\">")
+    b.push_str("<button class=\"icon-btn accent\" type=\"submit\" aria-label=\"Search\">$ICON_SEARCH</button>")
+    b.push_str("</div><ul id=\"ac-list\" class=\"ac-list\"></ul></form>")
+    b.push_str("<div class=\"topbar-right\">")
+    b.push_str("<button id=\"open-stats\" class=\"icon-btn\" title=\"Engine stats\">$ICON_PULSE</button>")
+    b.push_str("<button id=\"open-settings\" class=\"icon-btn\" title=\"Settings (s)\">$ICON_GEAR</button>")
+    b.push_str("</div></div>")
+
+    // Category tabs + AI Overview button
+    b.push_str("<nav class=\"tabs-row\">")
+    push_tab(mut b, resp, Category.General, "Web")
+    push_tab(mut b, resp, Category.Images, "Images")
+    push_tab(mut b, resp, Category.Videos, "Videos")
+    push_tab(mut b, resp, Category.Map, "Maps")
+    push_tab(mut b, resp, Category.News, "News")
+    if resp.category == Category.General && !resp.query.is_empty() {
+        b.push_str("<button id=\"ai-trigger\" class=\"ai-trigger-btn\" type=\"button\" title=\"Generate AI Overview (a)\">$ICON_SPARKLE<span>AI Overview</span></button>")
+    }
+    b.push_str("</nav></div></header>")
+
+    // Quiet filter bar
+    b.push_str("<form class=\"filters-bar\" action=\"/search\" method=\"get\">")
+    b.push_str("<input type=\"hidden\" name=\"q\" value=\"")
+    push_html_escaped(mut b, resp.query)
+    b.push_str("\"><input type=\"hidden\" name=\"categories\" value=\"${resp.category.as_str()}\">")
+
+    // Lens dropdown
+    b.push_str("<select class=\"filter-select\" name=\"lens\" onchange=\"this.form.submit()\" aria-label=\"Lens\">")
+    b.push_str("<option value=\"\">All Web (Lens)</option>")
+    for l in lenses {
+        let sel = if resp.lens == l.id { " selected" } else { "" }
+        b.push_str("<option value=\"")
+        push_html_escaped(mut b, l.id)
+        b.push_str("\"$sel>")
+        push_html_escaped(mut b, l.name)
+        b.push_str("</option>")
+    }
+    b.push_str("</select>")
+
+    // Language dropdown
+    b.push_str("<select class=\"filter-select\" name=\"language\" onchange=\"this.form.submit()\" aria-label=\"Language\">")
+    for pair in [("all", "All languages"), ("en", "English"), ("en-US", "English (US)"), ("pl", "Polski")] {
+        let sel = if resp.lang == pair.0 { " selected" } else { "" }
+        b.push_str("<option value=\"${pair.0}\"$sel>${pair.1}</option>")
+    }
+    b.push_str("</select>")
+
+    // Time range dropdown
+    b.push_str("<select class=\"filter-select\" name=\"time_range\" onchange=\"this.form.submit()\" aria-label=\"Time range\">")
+    for pair in [("", "Any time"), ("day", "Past 24 hours"), ("week", "Past week"), ("month", "Past month"), ("year", "Past year")] {
+        let sel = if resp.time_range.as_str() == pair.0 { " selected" } else { "" }
+        b.push_str("<option value=\"${pair.0}\"$sel>${pair.1}</option>")
+    }
+    b.push_str("</select>")
+
+    // Timing & cache badges
+    b.push_str("<div class=\"filter-meta\">")
+    b.push_str("<span>${resp.results.len()} results · ${resp.total_ms}ms</span>")
+    if resp.from_cache { b.push_str("<span class=\"badge-chip fast\">cached</span>") }
+    if resp.reranked { b.push_str("<span class=\"badge-chip fast\">GPU reranked</span>") }
+    b.push_str("</div></form>")
+
+    let target_attr = if settings.results_new_tab { " target=\"_blank\" rel=\"noopener\"" } else { "" }
+    let wide = resp.category == Category.Images || resp.category == Category.Videos || resp.category == Category.Map
+    b.push_str(if wide { "<main class=\"results-shell wide\">" } else { "<main class=\"results-shell\"><div>" })
+
+    // Instant Answers
+    for ans in resp.answers {
+        b.push_str("<section class=\"instant-card\">")
+        if !ans.swatch_css.is_empty() {
+            b.push_str("<div class=\"instant-swatch\" style=\"background:")
+            push_html_escaped(mut b, ans.swatch_css)
+            b.push_str("\"></div>")
+        }
+        b.push_str("<div class=\"instant-body\"><div class=\"instant-kicker\">")
+        push_html_escaped(mut b, ans.title)
+        b.push_str("</div><div class=\"instant-val\">")
+        push_html_escaped(mut b, ans.answer)
+        b.push_str("</div>")
+        if !ans.subtitle.is_empty() {
+            b.push_str("<div class=\"instant-sub\">")
+            push_html_escaped(mut b, ans.subtitle)
+            b.push_str("</div>")
+        }
+        if !ans.detail.is_empty() {
+            b.push_str("<div class=\"instant-sub\">")
+            push_html_escaped(mut b, ans.detail)
+            b.push_str("</div>")
+        }
+        b.push_str("</div>")
+        if !ans.link_url.is_empty() {
+            b.push_str("<a class=\"btn\" href=\"")
+            push_html_escaped(mut b, ans.link_url)
+            b.push_str("\"$target_attr>")
+            push_html_escaped(mut b, if ans.link_label.is_empty() { "Open" } else { ans.link_label })
+            b.push_str("</a>")
+        }
+        if !ans.copy_value.is_empty() {
+            b.push_str("<button class=\"btn\" type=\"button\" data-copy=\"")
+            push_html_escaped(mut b, ans.copy_value)
+            b.push_str("\">Copy</button>")
+        }
+        b.push_str("</section>")
+    }
+
+    // Streaming AI Overview Container (Web category)
+    if resp.category == Category.General && !resp.query.is_empty() {
+        let auto_s = if resp.auto_ai { "true" } else { "false" }
+        let disp = if resp.auto_ai { "block" } else { "none" }
+        b.push_str("<section id=\"ai-root\" style=\"display:$disp\" data-auto=\"$auto_s\" data-sid=\"")
+        push_html_escaped(mut b, resp.sid)
+        b.push_str("\" data-query=\"")
+        push_html_escaped(mut b, resp.query)
+        b.push_str("\"><div id=\"ai-card\" class=\"ai-card\"><div class=\"ai-head\">")
+        b.push_str("<span class=\"ai-title\">$ICON_SPARKLE<span>AI Overview</span></span>")
+        b.push_str("<span id=\"ai-meta\" class=\"ai-meta\"></span>")
+        b.push_str("<div class=\"ai-actions\">")
+        b.push_str("<select id=\"ai-model-pick\" class=\"ai-model-pick\" aria-label=\"LLM model\">")
+        for p in llm_profiles {
+            let sel = if p.id == settings.active_llm_id { " selected" } else { "" }
+            b.push_str("<option value=\"")
+            push_html_escaped(mut b, p.id)
+            b.push_str("\"$sel>")
+            push_html_escaped(mut b, p.name)
+            b.push_str("</option>")
+        }
+        b.push_str("</select>")
+        b.push_str("<button id=\"ai-regen\" class=\"ai-btn-sm\" type=\"button\">Retry</button>")
+        b.push_str("<button id=\"ai-copy\" class=\"ai-btn-sm\" type=\"button\">Copy</button>")
+        b.push_str("</div></div>")
+        b.push_str("<div id=\"ai-body\" class=\"ai-body\"></div>")
+        b.push_str("<div id=\"ai-sources\" class=\"ai-sources\"></div>")
+        b.push_str("<form id=\"ai-followup-form\" class=\"ai-followup\">")
+        b.push_str("<input id=\"ai-followup-input\" type=\"text\" placeholder=\"Ask a follow-up question...\">")
+        b.push_str("<button type=\"submit\">Ask</button></form>")
+        b.push_str("</div></section>")
+    }
+
+    // Category-specific result views
+    if resp.results.len() == 0u64 && resp.answers.len() == 0u64 {
+        b.push_str("<div class=\"empty-state\">No results found for <strong>")
+        push_html_escaped(mut b, resp.query)
+        b.push_str("</strong>. Try removing filters or checking engine health in the top-right pulse menu.</div>")
+    } else if resp.category == Category.Images {
+        b.push_str("<div class=\"img-grid\">")
+        for r in resp.results {
+            let thumb = signed_image_proxy_url(cfg.secret, if r.thumbnail_url.is_empty() { r.img_url } else { r.thumbnail_url })
+            let full = signed_image_proxy_url(cfg.secret, if r.img_url.is_empty() { r.thumbnail_url } else { r.img_url })
+            b.push_str("<div class=\"img-card\" data-thumb=\"")
+            push_html_escaped(mut b, thumb)
+            b.push_str("\" data-full=\"")
+            push_html_escaped(mut b, full)
+            b.push_str("\" data-title=\"")
+            push_html_escaped(mut b, r.title)
+            b.push_str("\" data-page=\"")
+            push_html_escaped(mut b, r.url)
+            b.push_str("\" data-raw=\"")
+            push_html_escaped(mut b, r.img_url)
+            b.push_str("\"><img loading=\"lazy\" src=\"")
+            push_html_escaped(mut b, thumb)
+            b.push_str("\" alt=\"")
+            push_html_escaped(mut b, r.title)
+            b.push_str("\"><div class=\"img-cap\"><div class=\"img-cap-t\">")
+            push_html_escaped(mut b, r.title)
+            b.push_str("</div><div class=\"img-cap-d\">")
+            push_html_escaped(mut b, r.domain)
+            b.push_str("</div></div></div>")
+        }
+        b.push_str("</div>")
+    } else if resp.category == Category.Videos {
+        b.push_str("<div class=\"vid-grid\">")
+        for r in resp.results {
+            let thumb = signed_image_proxy_url(cfg.secret, r.thumbnail_url)
+            b.push_str("<a class=\"vid-card\" href=\"")
+            push_html_escaped(mut b, r.url)
+            b.push_str("\"$target_attr><div class=\"vid-thumb\">")
+            if !thumb.is_empty() {
+                b.push_str("<img loading=\"lazy\" src=\"")
+                push_html_escaped(mut b, thumb)
+                b.push_str("\" alt=\"\">")
+            }
+            if !r.duration.is_empty() {
+                b.push_str("<span class=\"vid-dur\">")
+                push_html_escaped(mut b, r.duration)
+                b.push_str("</span>")
+            }
+            b.push_str("</div><div class=\"vid-info\"><div class=\"vid-title\">")
+            push_html_escaped(mut b, r.title)
+            b.push_str("</div><div class=\"vid-dom\">")
+            push_html_escaped(mut b, r.domain)
+            b.push_str("</div></div></a>")
+        }
+        b.push_str("</div>")
+    } else if resp.category == Category.Map {
+        let first_lat = if resp.results.len() > 0u64 { resp.results[0].lat.clone() } else { "50.0647" }
+        let first_lon = if resp.results.len() > 0u64 { resp.results[0].lon.clone() } else { "19.9450" }
+        let lat_f = std.num.parse_f64(first_lat) ?? 50.0647
+        let lon_f = std.num.parse_f64(first_lon) ?? 19.9450
+        let bbox = "${format_f64_clean(lon_f - 0.02)},${format_f64_clean(lat_f - 0.02)},${format_f64_clean(lon_f + 0.02)},${format_f64_clean(lat_f + 0.02)}"
+        b.push_str("<div class=\"map-layout\"><div class=\"map-list\">")
+        for i in 0u64..resp.results.len() {
+            let r = resp.results[i]
+            let act_cls = if i == 0u64 { " active" } else { "" }
+            let gmaps = "https://www.google.com/maps/search/?api=1&query=${url_encode(r.title)}+${r.lat},${r.lon}"
+            let amaps = "https://maps.apple.com/?daddr=${r.lat},${r.lon}&q=${url_encode(r.title)}"
+            b.push_str("<div class=\"map-item$act_cls\" data-lat=\"")
+            push_html_escaped(mut b, r.lat)
+            b.push_str("\" data-lon=\"")
+            push_html_escaped(mut b, r.lon)
+            b.push_str("\"><div style=\"font-weight:600;margin-bottom:0.2rem\">")
+            push_html_escaped(mut b, r.title)
+            b.push_str("</div><div style=\"font-size:0.8rem;color:var(--ctp-subtext0)\">")
+            push_html_escaped(mut b, r.address)
+            b.push_str("</div>")
+            if !r.opening_hours.is_empty() {
+                b.push_str("<div style=\"font-size:0.78rem;color:var(--ctp-green);margin-top:0.25rem\">Hours: ")
+                push_html_escaped(mut b, r.opening_hours)
+                b.push_str("</div>")
+            }
+            b.push_str("<div class=\"map-actions\">")
+            b.push_str("<a class=\"ai-btn-sm\" href=\"")
+            push_html_escaped(mut b, gmaps)
+            b.push_str("\"$target_attr>Google Maps</a>")
+            b.push_str("<a class=\"ai-btn-sm\" href=\"")
+            push_html_escaped(mut b, amaps)
+            b.push_str("\"$target_attr>Apple Directions</a>")
+            b.push_str("<a class=\"ai-btn-sm\" href=\"")
+            push_html_escaped(mut b, r.url)
+            b.push_str("\"$target_attr>OSM</a>")
+            b.push_str("</div></div>")
+        }
+        b.push_str("</div><iframe id=\"map-frame\" class=\"map-frame\" src=\"https://www.openstreetmap.org/export/embed.html?bbox=$bbox&amp;layer=mapnik&amp;marker=$first_lat,$first_lon\" loading=\"lazy\"></iframe></div>")
+    } else {
+        // Web & News result list
+        for r in resp.results {
+            let extra_cls = match r.domain_action {
+                DomainAction.Pin => " pinned"
+                DomainAction.Lower => " lowered"
+                _ => ""
+            }
+            let act_s = r.domain_action.as_str()
+            b.push_str("<article class=\"result$extra_cls\" data-domain=\"")
+            push_html_escaped(mut b, r.domain)
+            b.push_str("\"><div class=\"res-url-row\">")
+            b.push_str("<span class=\"res-fav\"><img loading=\"lazy\" src=\"/proxy/favicon?domain=")
+            b.push_str(url_encode(r.domain))
+            b.push_str("\" alt=\"\"></span>")
+            b.push_str("<span class=\"res-url\">")
+            push_html_escaped(mut b, r.display_url)
+            b.push_str("</span>")
+            b.push_str("<button class=\"shield-btn act-$act_s\" type=\"button\" data-domain=\"")
+            push_html_escaped(mut b, r.domain)
+            b.push_str("\" data-action=\"$act_s\" title=\"Domain ranking (Pin / Raise / Lower / Block)\">$ICON_SHIELD</button>")
+            b.push_str("</div><h3 class=\"res-title\"><a href=\"")
+            push_html_escaped(mut b, r.url)
+            b.push_str("\"$target_attr>")
+            push_html_escaped(mut b, r.title)
+            b.push_str("</a></h3>")
+            if !r.content.is_empty() {
+                b.push_str("<p class=\"res-snippet\">")
+                push_html_escaped(mut b, r.content)
+                b.push_str("</p>")
+            }
+            b.push_str("<div class=\"res-meta\">")
+            if !r.meta_badge.is_empty() {
+                b.push_str("<span class=\"res-badge\">")
+                push_html_escaped(mut b, r.meta_badge)
+                b.push_str("</span>")
+            }
+            if !r.author.is_empty() {
+                b.push_str("<span>")
+                push_html_escaped(mut b, r.author)
+                b.push_str("</span>")
+            }
+            if !r.published_date.is_empty() {
+                b.push_str("<span>")
+                push_html_escaped(mut b, r.published_date)
+                b.push_str("</span>")
+            }
+            if settings.show_engine_badges {
+                b.push_str("<span>")
+                push_html_escaped(mut b, std.text.join(r.engines, " · "))
+                b.push_str("</span>")
+            }
+            b.push_str("</div></article>")
+        }
+    }
+
+    // Pagination controls
+    if resp.results.len() > 0u64 && resp.category != Category.Map {
+        b.push_str("<div class=\"pager\">")
+        if resp.page > 1u32 {
+            let prev = resp.page - 1u32
+            b.push_str("<a class=\"btn\" href=\"/search?q=${url_encode(resp.query)}&amp;categories=${resp.category.as_str()}&amp;language=${url_encode(resp.lang)}&amp;time_range=${resp.time_range.as_str()}&amp;lens=${url_encode(resp.lens)}&amp;pageno=$prev\">← Previous</a>")
+        }
+        let next = resp.page + 1u32
+        b.push_str("<a class=\"btn\" href=\"/search?q=${url_encode(resp.query)}&amp;categories=${resp.category.as_str()}&amp;language=${url_encode(resp.lang)}&amp;time_range=${resp.time_range.as_str()}&amp;lens=${url_encode(resp.lens)}&amp;pageno=$next\">Next Page →</a>")
+        b.push_str("</div>")
+    }
+
+    if !wide {
+        b.push_str("</div><aside>")
+        if resp.infobox is .Some(ib) {
+            b.push_str("<div class=\"infobox\">")
+            if !ib.img_url.is_empty() {
+                let pimg = signed_image_proxy_url(cfg.secret, ib.img_url)
+                b.push_str("<img loading=\"lazy\" src=\"")
+                push_html_escaped(mut b, pimg)
+                b.push_str("\" alt=\"\">")
+            }
+            b.push_str("<h2>")
+            push_html_escaped(mut b, ib.title)
+            b.push_str("</h2>")
+            if !ib.subtitle.is_empty() {
+                b.push_str("<div class=\"infobox-sub\">")
+                push_html_escaped(mut b, ib.subtitle)
+                b.push_str("</div>")
+            }
+            b.push_str("<p>")
+            push_html_escaped(mut b, ib.content)
+            b.push_str("</p>")
+            if ib.facts.len() > 0u64 {
+                b.push_str("<div class=\"infobox-facts\">")
+                for f in ib.facts {
+                    b.push_str("<div class=\"infobox-fact\"><span>")
+                    push_html_escaped(mut b, f.0)
+                    b.push_str("</span><span>")
+                    push_html_escaped(mut b, f.1)
+                    b.push_str("</span></div>")
+                }
+                b.push_str("</div>")
+            }
+            if !ib.url.is_empty() {
+                b.push_str("<a class=\"btn\" href=\"")
+                push_html_escaped(mut b, ib.url)
+                b.push_str("\"$target_attr>Read on ")
+                push_html_escaped(mut b, ib.source)
+                b.push_str(" →</a>")
+            }
+            b.push_str("</div>")
+        }
+        b.push_str("</aside>")
+    }
+
+    b.push_str("</main>")
+    push_modals(mut b)
+    b.to_str() ?? ""
+}
+
+/// SearXNG-compatible JSON response (`GET /search?q=...&format=json`) for Veranda and cluster tools.
+pub fn render_searxng_json(resp: SearchResponse) -> str {
+    let b = std.bytes.Bytes.with_capacity(8192u64)
+    b.push_str("{\"query\":")
+    push_json_str(mut b, resp.query)
+    b.push_str(",\"number_of_results\":${resp.results.len()},\"sid\":")
+    push_json_str(mut b, resp.sid)
+    b.push_str(",\"total_ms\":${resp.total_ms},\"from_cache\":${resp.from_cache},\"results\":[")
+    for i in 0u64..resp.results.len() {
+        let r = resp.results[i]
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{\"url\":")
+        push_json_str(mut b, r.url)
+        b.push_str(",\"title\":")
+        push_json_str(mut b, r.title)
+        b.push_str(",\"content\":")
+        push_json_str(mut b, r.content)
+        b.push_str(",\"engine\":")
+        push_json_str(mut b, if r.engines.len() > 0u64 { r.engines[0] } else { "web" })
+        b.push_str(",\"engines\":[")
+        for j in 0u64..r.engines.len() {
+            if j > 0u64 { b.push_byte(',') }
+            push_json_str(mut b, r.engines[j])
+        }
+        b.push_str("],\"category\":")
+        push_json_str(mut b, r.category.as_str())
+        b.push_str(",\"score\":${format_f64_clean(r.score)}")
+        if !r.published_date.is_empty() {
+            b.push_str(",\"publishedDate\":")
+            push_json_str(mut b, r.published_date)
+        }
+        if !r.img_url.is_empty() {
+            b.push_str(",\"img_src\":")
+            push_json_str(mut b, r.img_url)
+        }
+        if !r.thumbnail_url.is_empty() {
+            b.push_str(",\"thumbnail_src\":")
+            push_json_str(mut b, r.thumbnail_url)
+        }
+        b.push_byte('}')
+    }
+    b.push_str("],\"answers\":[")
+    for i in 0u64..resp.answers.len() {
+        if i > 0u64 { b.push_byte(',') }
+        push_json_str(mut b, "${resp.answers[i].title}: ${resp.answers[i].answer}")
+    }
+    b.push_str("],\"infoboxes\":[")
+    if resp.infobox is .Some(ib) {
+        b.push_str("{\"infobox\":")
+        push_json_str(mut b, ib.title)
+        b.push_str(",\"content\":")
+        push_json_str(mut b, ib.content)
+        b.push_str(",\"img_src\":")
+        push_json_str(mut b, ib.img_url)
+        b.push_str(",\"engine\":")
+        push_json_str(mut b, ib.source)
+        b.push_str("}")
+    }
+    b.push_str("],\"suggestions\":[")
+    for i in 0u64..resp.suggestions.len() {
+        if i > 0u64 { b.push_byte(',') }
+        push_json_str(mut b, resp.suggestions[i])
+    }
+    b.push_str("]}")
+    b.to_str() ?? "{}"
+}
+
+/// OpenSearch description XML so browsers can add Search as the default search engine with autocomplete.
+pub fn render_opensearch_xml(cfg: BootConfig) -> str {
+    let base = cfg.public_url.trim()
+    while base.ends_with("/") && base.len() > 1u64 { base = base[0u64..base.len() - 1u64].clone() }
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\">\n  <ShortName>${html_escape(cfg.instance_name)}</ShortName>\n  <Description>Fast Kagi-grade metasearch engine with streaming AI Overview</Description>\n  <InputEncoding>UTF-8</InputEncoding>\n  <Image width=\"64\" height=\"64\" type=\"image/svg+xml\">$base/favicon.svg</Image>\n  <Url type=\"text/html\" method=\"get\" template=\"$base/search?q={searchTerms}\"/>\n  <Url type=\"application/x-suggestions+json\" method=\"get\" template=\"$base/autocompleter?q={searchTerms}\"/>\n</OpenSearchDescription>\n"
+}
+
+/// SearXNG / OpenSearch-compatible autocomplete JSON: `[query, [suggestions...]]`.
+pub fn render_autocomplete_json(q: str, items: [str]) -> str {
+    let b = std.bytes.Bytes.with_capacity(512u64)
+    b.push_byte('[')
+    push_json_str(mut b, q)
+    b.push_str(",[")
+    for i in 0u64..items.len {
+        if i > 0u64 { b.push_byte(',') }
+        push_json_str(mut b, items[i])
+    }
+    b.push_str("]]")
+    b.to_str() ?? "[\"\",[]]"
+}

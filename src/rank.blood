@@ -1,0 +1,278 @@
+/// Kagi-grade ranking & fusion: deduplication, Reciprocal Rank Fusion (RRF),
+/// query-token matching, Kagi Shield domain controls, Lenses, and optional GPU neural reranking.
+namespace search
+
+priv fn engine_weight(name: str) -> f64 {
+    match name {
+        "brave" => 1.35
+        "bing" => 1.25
+        "wikipedia" | "wikipedia_pl" => 1.10
+        "github" => 1.05
+        "stackoverflow" => 1.08
+        "mdn" => 1.12
+        "archwiki" => 1.05
+        "hn" => 0.92
+        "crates" => 0.90
+        "bing_news" => 1.15
+        "gnews" => 1.10
+        "openstreetmap" => 1.20
+        _ => 1.0
+    }
+}
+
+/// Evaluate Kagi Shield domain rules for `(domain, url)`.
+/// Specificity: Block > Pin > Raise > Lower > Normal (exact domain matches beat wildcards).
+pub fn match_domain_action(domain: str, url: str, rules: [DomainRule]) -> DomainAction {
+    let best = DomainAction.Normal
+    let best_prio: u8 = 0u8
+    for r in rules {
+        if domain_pattern_matches(r.pattern, domain, url) {
+            let act = DomainAction.from_str(r.action)
+            let prio: u8 = match act {
+                DomainAction.Block => 5u8
+                DomainAction.Pin => 4u8
+                DomainAction.Raise => 3u8
+                DomainAction.Lower => 2u8
+                DomainAction.Normal => 1u8
+            }
+            if prio > best_prio {
+                best_prio = prio
+                best = act
+            }
+        }
+    }
+    best
+}
+
+/// Compute token overlap score between query tokens and (title, domain, content).
+priv fn lexical_boost(q_tokens: [str], title: str, domain: str, content: str) -> f64 {
+    if q_tokens.len == 0u64 { return 0.0 }
+    let t_lo = lower_ascii(title)
+    let d_lo = lower_ascii(domain)
+    let c_lo = lower_ascii(content)
+    let title_hits: u64 = 0u64
+    let dom_hits: u64 = 0u64
+    let body_hits: u64 = 0u64
+    for i in 0u64..q_tokens.len {
+        let tok = q_tokens[i]
+        if t_lo.contains(tok) { title_hits += 1u64 }
+        if d_lo.contains(tok) { dom_hits += 1u64 }
+        if c_lo.contains(tok) { body_hits += 1u64 }
+    }
+    let denom = q_tokens.len.to_f64()
+    let t_ratio = title_hits.to_f64() / denom
+    let d_ratio = dom_hits.to_f64() / denom
+    let b_ratio = body_hits.to_f64() / denom
+    // Strong boost for exact all-terms title match so specific pages beat generic homepages
+    let all_title_bonus = if q_tokens.len >= 2u64 && title_hits == q_tokens.len { 0.065 } else { 0.0 }
+    let all_any_hits: u64 = 0u64
+    for i in 0u64..q_tokens.len {
+        let tok = q_tokens[i]
+        if t_lo.contains(tok) || d_lo.contains(tok) || c_lo.contains(tok) { all_any_hits += 1u64 }
+    }
+    let coverage_bonus = if q_tokens.len >= 2u64 && all_any_hits == q_tokens.len { 0.030 } else { 0.0 }
+    t_ratio * 0.045 + d_ratio * 0.032 + b_ratio * 0.015 + all_title_bonus + coverage_bonus
+}
+
+/// Fuse, deduplicate, apply Kagi Shield rules & Lenses, and sort results descending by score.
+pub fn fuse_and_rank(
+    query: str,
+    raw_results: Vec<SearchResult>,
+    rules: [DomainRule],
+    lens: Option<Lens>,
+) -> Vec<SearchResult> {
+    let q_tokens = split_tokens(query)
+    let by_key = Map.new<str, u64>()
+    let merged: Vec<SearchResult> = []
+
+    for r in raw_results {
+        let act = match_domain_action(r.domain, r.url, rules)
+        if act == DomainAction.Block { continue }
+
+        // Check lens exclusions
+        if lens is .Some(l) {
+            let excluded = false
+            for ex in l.exclude_domains {
+                if domain_pattern_matches(ex, r.domain, r.url) {
+                    excluded = true
+                    break
+                }
+            }
+            if excluded { continue }
+        }
+
+        let eng = if r.engines.len() > 0u64 { r.engines[0].clone() } else { "web" }
+        let rrf_add = engine_weight(eng) / (18.0 + r.rank_in_engine.to_f64())
+        let key = if r.canonical_url.is_empty() { canonical_url(r.url) } else { r.canonical_url.clone() }
+
+        match by_key.lookup(key) {
+            .Some(idx) => {
+                // Merge into existing result
+                let existing = merged[idx].clone()
+                if !existing.engines.contains(eng) {
+                    existing.engines.push(eng)
+                    existing.score = existing.score + rrf_add + 0.025
+                } else {
+                    existing.score = existing.score + rrf_add * 0.25
+                }
+                if r.content.len() > existing.content.len() {
+                    existing.content = r.content.clone()
+                }
+                if existing.published_date.is_empty() && !r.published_date.is_empty() {
+                    existing.published_date = r.published_date.clone()
+                }
+                if existing.meta_badge.is_empty() && !r.meta_badge.is_empty() {
+                    existing.meta_badge = r.meta_badge.clone()
+                }
+                if existing.thumbnail_url.is_empty() && !r.thumbnail_url.is_empty() {
+                    existing.thumbnail_url = r.thumbnail_url.clone()
+                }
+                merged[idx] = move existing
+            }
+            .None => {
+                let item = r.clone()
+                item.domain_action = act
+                item.score = rrf_add + lexical_boost(q_tokens.view_of(), item.title, item.domain, item.content)
+                let idx = merged.len()
+                by_key.insert(key, idx)
+                merged.push(move item)
+            }
+        }
+    }
+
+    // Apply Kagi Shield multipliers, Lens boosts, and domain diversity penalty
+    for i in 0u64..merged.len() {
+        let s = merged[i].score
+        match merged[i].domain_action {
+            DomainAction.Pin => s = s + 100.0
+            DomainAction.Raise => s = s * 1.48
+            DomainAction.Lower => s = s * 0.25
+            _ => ()
+        }
+        if lens is .Some(l) {
+            if l.include_domains.len() > 0u64 {
+                let matched_inc = false
+                for inc in l.include_domains {
+                    if domain_pattern_matches(inc, merged[i].domain, merged[i].url) {
+                        matched_inc = true
+                        break
+                    }
+                }
+                if matched_inc {
+                    s = s * 2.4
+                } else {
+                    s = s * 0.35
+                }
+            }
+        }
+        // Small boost for HTTPS & non-empty snippet
+        if merged[i].url.starts_with("https://") { s = s + 0.002 }
+        if merged[i].content.is_empty() && merged[i].category == Category.General { s = s * 0.85 }
+        merged[i].score = s
+    }
+
+    // Sort descending by score (insertion sort on <=100 items is sub-microsecond and zero-alloc!)
+    sort_results_desc(mut merged)
+
+    // Mild domain-crowding penalty for general web results (keep max 2 consecutive from same domain unless pinned)
+    if merged.len() > 3u64 && merged[0].category == Category.General {
+        let dom_counts = Map.new<str, u32>()
+        for i in 0u64..merged.len() {
+            if merged[i].domain_action == DomainAction.Pin { continue }
+            let d = merged[i].domain.clone()
+            let cnt = dom_counts.lookup(d) ?? 0u32
+            if cnt >= 2u32 {
+                merged[i].score = merged[i].score * 0.62
+            }
+            dom_counts.insert(d, cnt + 1u32)
+        }
+        sort_results_desc(mut merged)
+    }
+
+    merged
+}
+
+pub fn sort_results_desc(mut xs: Vec<SearchResult>) {
+    let n = xs.len()
+    if n < 2u64 { return }
+    for i in 1u64..n {
+        let j = i
+        while j > 0u64 && xs[j].score > xs[j - 1u64].score {
+            let tmp = xs[j].clone()
+            xs[j] = xs[j - 1u64].clone()
+            xs[j - 1u64] = move tmp
+            j -= 1u64
+        }
+    }
+}
+
+/// Optional neural cross-encoder reranking using local GPU `bge-reranker-v2-m3`.
+/// Strict 900ms timeout; fails open gracefully so search never stalls if GPU is sleeping or busy.
+pub fn maybe_neural_rerank(
+    query: str,
+    mut results: Vec<SearchResult>,
+    reranker_url: str,
+    reranker_model: str,
+) -> bool needs { http.Client } {
+    if reranker_url.is_empty() || results.len() < 3u64 { return false }
+    // Rerank top 18 non-pinned results
+    let cap = std.num.min(results.len(), 18u64)
+    let body = std.bytes.Bytes.with_capacity(4096u64)
+    body.push_str("{\"model\":")
+    push_json_str(mut body, if reranker_model.is_empty() { "bge-reranker-v2-m3" } else { reranker_model })
+    body.push_str(",\"query\":")
+    push_json_str(mut body, query)
+    body.push_str(",\"documents\":[")
+    for i in 0u64..cap {
+        if i > 0u64 { body.push_byte(',') }
+        let doc = "${results[i].title} - ${results[i].content}"
+        push_json_str(mut body, truncate_utf8(doc, 400u64))
+    }
+    body.push_str("]}")
+    let payload = body.to_str() ?? return false
+
+    let base = reranker_url.trim()
+    let endpoint = if base.ends_with("/rerank") {
+        base.clone()
+    } else if base.ends_with("/v1") {
+        "$base/rerank"
+    } else if base.ends_with("/") {
+        "${base}v1/rerank"
+    } else {
+        "$base/v1/rerank"
+    }
+
+    let req = http.ClientRequest.post(endpoint)
+        .with_json_body(payload)
+        .with_timeout(http.ClientTimeout { connect_ms: 400u64, headers_ms: 900u64, total_ms: 1100u64, idle_ms: 500u64 })
+        .with_max_response_bytes(131_072u64)
+
+    let resp = try { http.Client.execute(req)? } catch { _ => return false }
+    if !resp.is_ok() { return false }
+
+    // Parse `{"results":[{"index":0,"relevance_score":0.95}, ...]}`
+    let updated = false
+    let _ = try {
+        let cur = std.json.Cursor.new(resp.bytes())
+        let arr = cur.field("results")?
+        while arr.next_elem()? is .Some(item) {
+            let idx = item.u64_or("index", 999u64)?
+            let rel = item.f64_or("relevance_score", 0.0)?
+            if idx < cap && results[idx].domain_action != DomainAction.Pin {
+                // Blend 65% neural cross-encoder + 35% RRF/Kagi Shield score
+                let action_mul: f64 = match results[idx].domain_action {
+                    DomainAction.Raise => 1.25
+                    DomainAction.Lower => 0.45
+                    _ => 1.0
+                }
+                results[idx].score = (rel * 0.65 + results[idx].score * 3.5) * action_mul
+                updated = true
+            }
+        }
+    } catch { _ => () }
+
+    if updated {
+        sort_results_desc(mut results)
+    }
+    updated
+}

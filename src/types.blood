@@ -1,0 +1,289 @@
+/// Core domain types for the search engine.
+namespace search
+
+/// Category tab for search queries.
+@derive(Copy, Eq, Show)
+pub enum Category {
+    General,
+    Images,
+    Videos,
+    Map,
+    News,
+}
+
+pub fn Category.from_str(s: str) -> Category {
+    let lo = lower_ascii(s.trim())
+    match lo {
+        "images" | "image" | "img" => Category.Images
+        "videos" | "video" | "vid" => Category.Videos
+        "map" | "maps" => Category.Map
+        "news" => Category.News
+        _ => Category.General
+    }
+}
+
+pub fn Category.as_str(c: Category) -> str {
+    match c {
+        Category.General => "general"
+        Category.Images => "images"
+        Category.Videos => "videos"
+        Category.Map => "map"
+        Category.News => "news"
+    }
+}
+
+pub fn Category.label(c: Category) -> str {
+    match c {
+        Category.General => "Web"
+        Category.Images => "Images"
+        Category.Videos => "Videos"
+        Category.Map => "Maps"
+        Category.News => "News"
+    }
+}
+
+/// Time range filter.
+@derive(Copy, Eq, Show)
+pub enum TimeRange {
+    Any,
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+pub fn TimeRange.from_str(s: str) -> TimeRange {
+    let lo = lower_ascii(s.trim())
+    match lo {
+        "day" | "d" | "24h" => TimeRange.Day
+        "week" | "w" => TimeRange.Week
+        "month" | "m" => TimeRange.Month
+        "year" | "y" => TimeRange.Year
+        _ => TimeRange.Any
+    }
+}
+
+pub fn TimeRange.as_str(t: TimeRange) -> str {
+    match t {
+        TimeRange.Any => ""
+        TimeRange.Day => "day"
+        TimeRange.Week => "week"
+        TimeRange.Month => "month"
+        TimeRange.Year => "year"
+    }
+}
+
+/// Domain ranking action (Kagi Shield).
+@derive(Copy, Eq, Show)
+pub enum DomainAction {
+    Pin,
+    Raise,
+    Normal,
+    Lower,
+    Block,
+}
+
+pub fn DomainAction.from_str(s: str) -> DomainAction {
+    let lo = lower_ascii(s.trim())
+    match lo {
+        "pin" => DomainAction.Pin
+        "raise" | "boost" | "high" => DomainAction.Raise
+        "lower" | "demote" | "low" => DomainAction.Lower
+        "block" | "hide" => DomainAction.Block
+        _ => DomainAction.Normal
+    }
+}
+
+pub fn DomainAction.as_str(a: DomainAction) -> str {
+    match a {
+        DomainAction.Pin => "pin"
+        DomainAction.Raise => "raise"
+        DomainAction.Normal => "normal"
+        DomainAction.Lower => "lower"
+        DomainAction.Block => "block"
+    }
+}
+
+/// A parsed incoming search query.
+pub struct SearchQuery {
+    pub raw: str
+    pub clean: str
+    pub category: Category = Category.General
+    pub lang: str = "all"
+    pub time_range: TimeRange = TimeRange.Any
+    pub safesearch: u8 = 0u8
+    pub page: u32 = 1u32
+    pub lens: str = ""
+    pub format_json: bool = false
+    pub force_ai: bool = false
+    pub no_cache: bool = false
+    pub client_ip: str = ""
+    pub user_agent: str = ""
+}
+
+/// A single search result (web, image, video, map, or news).
+pub struct SearchResult {
+    pub title: str
+    pub url: str
+    pub canonical_url: str = ""
+    pub display_url: str = ""
+    pub domain: str = ""
+    pub content: str = ""
+    pub published_date: str = ""
+    pub thumbnail_url: str = ""
+    pub img_url: str = ""
+    pub img_width: u32 = 0u32
+    pub img_height: u32 = 0u32
+    pub duration: str = ""
+    pub author: str = ""
+    pub meta_badge: str = ""
+    pub lat: str = ""
+    pub lon: str = ""
+    pub address: str = ""
+    pub opening_hours: str = ""
+    pub engines: Vec<str> = []
+    pub category: Category = Category.General
+    pub score: f64 = 0.0
+    pub rank_in_engine: u32 = 1u32
+    pub domain_action: DomainAction = DomainAction.Normal
+    pub is_blog: bool = false
+}
+
+/// Structured instant answer card (calculator, units, hash, DOI, self-info, color, CIDR, etc.).
+pub struct InstantAnswer {
+    pub kind: str
+    pub title: str
+    pub answer: str
+    pub subtitle: str = ""
+    pub detail: str = ""
+    pub copy_value: str = ""
+    pub link_url: str = ""
+    pub link_label: str = ""
+    pub swatch_css: str = ""
+}
+
+/// Knowledge panel / infobox (Wikipedia summary or DDG Instant Answer).
+pub struct Infobox {
+    pub title: str
+    pub subtitle: str = ""
+    pub content: str = ""
+    pub url: str = ""
+    pub img_url: str = ""
+    pub source: str = ""
+    pub facts: Vec<(str, str)> = []
+}
+
+/// Timing / status summary for one engine in a search response.
+pub struct EngineTiming {
+    pub name: str
+    pub ms: u64
+    pub count: u32
+    pub ok: bool
+    pub error: str = ""
+}
+
+/// Complete search execution output.
+pub struct SearchResponse {
+    pub sid: str
+    pub query: str
+    pub category: Category
+    pub lang: str
+    pub time_range: TimeRange
+    pub lens: str
+    pub page: u32
+    pub results: Vec<SearchResult>
+    pub answers: Vec<InstantAnswer>
+    pub infobox: Option<Infobox>
+    pub suggestions: Vec<str>
+    pub timings: Vec<EngineTiming>
+    pub total_ms: u64
+    pub from_cache: bool
+    pub reranked: bool
+    pub auto_ai: bool
+}
+
+/// Domain ranking rule (persisted in SQLite + seeded from defaults).
+@derive(std.Json, Eq)
+pub struct DomainRule {
+    pub pattern: str
+    pub action: str
+    pub note: str = ""
+}
+
+/// Kagi-style Search Lens (curated subset/boost of domains & engines).
+@derive(std.Json, Eq)
+pub struct Lens {
+    pub id: str
+    pub name: str
+    pub description: str = ""
+    pub include_domains: Vec<str> = []
+    pub exclude_domains: Vec<str> = []
+    pub engines: Vec<str> = []
+    pub lang: str = ""
+    pub builtin: bool = false
+}
+
+/// Search bang (!gh, !w, !k8s, etc.).
+@derive(std.Json, Eq)
+pub struct Bang {
+    pub trigger: str
+    pub name: str
+    pub url_template: str
+    pub category: str = "General"
+    pub builtin: bool = false
+}
+
+/// Pluggable LLM provider preset.
+@derive(std.Json, Eq)
+pub struct LlmProfile {
+    pub id: str
+    pub name: str
+    pub provider: str = "openai"
+    pub base_url: str
+    pub api_key: str = ""
+    pub model: str
+    pub temperature: f64 = 0.2
+    pub max_tokens: u32 = 900u32
+    pub system_prompt: str = ""
+}
+
+/// Global user preferences persisted in SQLite.
+@derive(std.Json)
+pub struct AppSettings {
+    pub active_llm_id: str = "default"
+    pub ai_mode: str = "auto"
+    pub reranker_enabled: bool = false
+    pub reranker_url: str = ""
+    pub reranker_model: str = "bge-reranker-v2-m3"
+    pub default_lang: str = "all"
+    pub results_new_tab: bool = true
+    pub theme: str = "auto"
+    pub show_engine_badges: bool = true
+    pub infinite_scroll: bool = true
+    pub brave_api_key: str = ""
+    pub custom_system_prompt: str = ""
+}
+
+/// Boot configuration parsed from environment & CLI flags.
+pub struct BootConfig {
+    pub host: str = "0.0.0.0"
+    pub port: u16 = 8080u16
+    pub public_url: str = "https://search.janpuc.com"
+    pub data_dir: str = ""
+    pub secret: str = "change-me-in-production"
+    pub workers: u64 = 16u64
+    pub ai_workers: u64 = 4u64
+    pub engine_timeout_ms: u64 = 2200u64
+    pub cache_ttl_s: i64 = 300i64
+    pub cache_max_entries: u64 = 512u64
+    pub llm_base_url: str = ""
+    pub llm_api_key: str = ""
+    pub llm_model: str = ""
+    pub llm_provider: str = "openai"
+    pub llm_mode: str = "auto"
+    pub reranker_url: str = ""
+    pub reranker_model: str = "bge-reranker-v2-m3"
+    pub reranker_enabled: bool = false
+    pub brave_api_key: str = ""
+    pub instance_name: str = "Search"
+}

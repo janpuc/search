@@ -1,0 +1,132 @@
+/// Bounded in-memory TTL caches for search responses, AI grounding contexts, autocomplete, and favicons.
+namespace search
+
+pub struct CachedSearch {
+    pub expires_s: i64
+    pub response: SearchResponse
+}
+
+pub struct CachedSuggest {
+    pub expires_s: i64
+    pub items: Vec<str>
+}
+
+pub struct CachedBlob {
+    pub expires_s: i64
+    pub content_type: str
+    pub body: Vec<u8>
+}
+
+pub struct CacheStore {
+    pub max_searches: u64
+    pub ttl_s: i64
+    pub searches: Map<str, CachedSearch>
+    pub by_sid: Map<str, str>
+    pub suggests: Map<str, CachedSuggest>
+    pub favicons: Map<str, CachedBlob>
+}
+
+pub fn CacheStore.new(max_searches: u64, ttl_s: i64) -> CacheStore {
+    CacheStore {
+        max_searches,
+        ttl_s,
+        searches: Map.new<str, CachedSearch>(),
+        by_sid: Map.new<str, str>(),
+        suggests: Map.new<str, CachedSuggest>(),
+        favicons: Map.new<str, CachedBlob>(),
+    }
+}
+
+pub fn search_cache_key(q: SearchQuery) -> str {
+    "${lower_ascii(q.clean)}|${q.category.as_str()}|${q.lang}|${q.time_range.as_str()}|${q.safesearch}|${q.page}|${q.lens}"
+}
+
+pub fn CacheStore.get_search(mut c: CacheStore, key: str, now_s: i64) -> Option<SearchResponse> {
+    match c.searches.get_view(key) {
+        .Some(entry) => {
+            if now_s <= entry.expires_s {
+                let resp = entry.response.clone()
+                resp.from_cache = true
+                return .Some(resp)
+            }
+        }
+        .None => return .None
+    }
+    let _ = c.searches.remove(key)
+    .None
+}
+
+pub fn CacheStore.get_by_sid(c: CacheStore, sid: str, now_s: i64) -> Option<SearchResponse> {
+    let key = match c.by_sid.get_view(sid) {
+        .Some(k) => k.clone()
+        .None => return .None
+    }
+    match c.searches.get_view(key) {
+        .Some(entry) => {
+            if now_s <= entry.expires_s { .Some(entry.response.clone()) } else { .None }
+        }
+        .None => .None
+    }
+}
+
+pub fn CacheStore.put_search(mut c: CacheStore, key: str, resp: SearchResponse, now_s: i64) {
+    if c.searches.len() >= c.max_searches {
+        // Evict oldest quarter to stay O(1) amortized without full clear.
+        let keys = c.searches.keys_view()
+        let drop_n = std.num.max(keys.len / 4u64, 1u64)
+        let to_drop: Vec<str> = []
+        for i in 0u64..drop_n { to_drop.push(keys[i].clone()) }
+        for k in to_drop {
+            if c.searches.remove(k) is .Some(old) {
+                let _ = c.by_sid.remove(old.response.sid)
+            }
+        }
+    }
+    let sid = resp.sid.clone()
+    c.by_sid.insert(sid, key.clone())
+    c.searches.insert(key.clone(), CachedSearch { expires_s: now_s + c.ttl_s, response: resp.clone() })
+}
+
+pub fn CacheStore.clear_searches(mut c: CacheStore) {
+    c.searches = Map.new<str, CachedSearch>()
+    c.by_sid = Map.new<str, str>()
+}
+
+pub fn CacheStore.get_suggest(mut c: CacheStore, key: str, now_s: i64) -> Option<Vec<str>> {
+    match c.suggests.get_view(key) {
+        .Some(e) => {
+            if now_s <= e.expires_s { return .Some(e.items.clone()) }
+        }
+        .None => return .None
+    }
+    let _ = c.suggests.remove(key)
+    .None
+}
+
+pub fn CacheStore.put_suggest(mut c: CacheStore, key: str, items: Vec<str>, now_s: i64) {
+    if c.suggests.len() >= 1024u64 {
+        c.suggests = Map.new<str, CachedSuggest>()
+    }
+    c.suggests.insert(key.clone(), CachedSuggest { expires_s: now_s + 900i64, items: items.clone() })
+}
+
+pub fn CacheStore.get_favicon(mut c: CacheStore, domain: str, now_s: i64) -> Option<(str, Vec<u8>)> {
+    match c.favicons.get_view(domain) {
+        .Some(e) => {
+            if now_s <= e.expires_s { return .Some((e.content_type.clone(), e.body.clone())) }
+        }
+        .None => return .None
+    }
+    let _ = c.favicons.remove(domain)
+    .None
+}
+
+pub fn CacheStore.put_favicon(mut c: CacheStore, domain: str, content_type: str, body: Vec<u8>, now_s: i64) {
+    if c.favicons.len() >= 2048u64 {
+        let keys = c.favicons.keys_view()
+        let to_drop: Vec<str> = []
+        for i in 0u64..std.num.min(keys.len, 512u64) { to_drop.push(keys[i].clone()) }
+        for k in to_drop { let _ = c.favicons.remove(k) }
+    }
+    c.favicons.insert(domain.clone(), CachedBlob { expires_s: now_s + 604800i64, content_type: content_type.clone(), body: body.clone() })
+}

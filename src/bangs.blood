@@ -1,0 +1,125 @@
+/// Kagi/DDG-style Bangs (!gh, !w, !k8s, !gm, !am, !ai, etc.) with prefix & suffix matching.
+namespace search
+
+/// Result of resolving a query against built-in and custom bangs.
+pub enum BangResolution {
+    None,
+    Redirect { url: str, bang: str },
+    InternalCategory { category: Category, clean_query: str },
+    InternalLens { lens_id: str, clean_query: str },
+    InternalAi { clean_query: str },
+}
+
+pub fn builtin_bangs() -> Vec<Bang> {
+    [
+        // General / Search
+        Bang { trigger: "g", name: "Google", url_template: "https://www.google.com/search?q={q}", category: "Search", builtin: true },
+        Bang { trigger: "b", name: "Bing", url_template: "https://www.bing.com/search?q={q}", category: "Search", builtin: true },
+        Bang { trigger: "ddg", name: "DuckDuckGo", url_template: "https://duckduckgo.com/?q={q}", category: "Search", builtin: true },
+        Bang { trigger: "brave", name: "Brave Search", url_template: "https://search.brave.com/search?q={q}", category: "Search", builtin: true },
+        Bang { trigger: "kagi", name: "Kagi", url_template: "https://kagi.com/search?q={q}", category: "Search", builtin: true },
+        Bang { trigger: "sp", name: "Startpage", url_template: "https://www.startpage.com/sp/search?query={q}", category: "Search", builtin: true },
+        // Dev & Infrastructure
+        Bang { trigger: "gh", name: "GitHub", url_template: "https://github.com/search?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "ghr", name: "GitHub Repos", url_template: "https://github.com/search?q={q}&type=repositories", category: "Dev", builtin: true },
+        Bang { trigger: "ghc", name: "GitHub Code", url_template: "https://github.com/search?q={q}&type=code", category: "Dev", builtin: true },
+        Bang { trigger: "so", name: "StackOverflow", url_template: "https://stackoverflow.com/search?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "k8s", name: "Kubernetes Docs", url_template: "https://kubernetes.io/search/?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "ks", name: "Kubesearch", url_template: "https://kubesearch.dev/?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "aw", name: "Arch Wiki", url_template: "https://wiki.archlinux.org/index.php?search={q}", category: "Dev", builtin: true },
+        Bang { trigger: "mdn", name: "MDN Web Docs", url_template: "https://developer.mozilla.org/en-US/search?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "crate", name: "crates.io", url_template: "https://crates.io/search?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "rs", name: "docs.rs", url_template: "https://docs.rs/releases/search?query={q}", category: "Dev", builtin: true },
+        Bang { trigger: "npm", name: "npm", url_template: "https://www.npmjs.com/search?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "pypi", name: "PyPI", url_template: "https://pypi.org/search/?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "go", name: "pkg.go.dev", url_template: "https://pkg.go.dev/search?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "dh", name: "Docker Hub", url_template: "https://hub.docker.com/search?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "hn", name: "Hacker News", url_template: "https://hn.algolia.com/?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "man", name: "Linux Man Pages", url_template: "https://man.archlinux.org/search?q={q}", category: "Dev", builtin: true },
+        Bang { trigger: "rfc", name: "IETF RFCs", url_template: "https://datatracker.ietf.org/doc/search?name={q}&rfcs=on", category: "Dev", builtin: true },
+        // Reference & Knowledge
+        Bang { trigger: "w", name: "Wikipedia (EN)", url_template: "https://en.wikipedia.org/w/index.php?search={q}", category: "Reference", builtin: true },
+        Bang { trigger: "wpl", name: "Wikipedia (PL)", url_template: "https://pl.wikipedia.org/w/index.php?search={q}", category: "Reference", builtin: true },
+        Bang { trigger: "arxiv", name: "arXiv", url_template: "https://arxiv.org/search/?query={q}&searchtype=all", category: "Reference", builtin: true },
+        Bang { trigger: "doi", name: "DOI Resolver", url_template: "https://doi.org/{q}", category: "Reference", builtin: true },
+        Bang { trigger: "tr", name: "DeepL Translate", url_template: "https://www.deepl.com/translator#auto/en/{q}", category: "Reference", builtin: true },
+        Bang { trigger: "trpl", name: "DeepL to Polish", url_template: "https://www.deepl.com/translator#auto/pl/{q}", category: "Reference", builtin: true },
+        // Media & Social
+        Bang { trigger: "yt", name: "YouTube", url_template: "https://www.youtube.com/results?search_query={q}", category: "Media", builtin: true },
+        Bang { trigger: "r", name: "Reddit", url_template: "https://www.reddit.com/search/?q={q}", category: "Social", builtin: true },
+        Bang { trigger: "imdb", name: "IMDb", url_template: "https://www.imdb.com/find/?q={q}", category: "Media", builtin: true },
+        Bang { trigger: "tmdb", name: "TMDB", url_template: "https://www.themoviedb.org/search?query={q}", category: "Media", builtin: true },
+        // Maps (Google Maps for places, Apple Maps for directions, OSM)
+        Bang { trigger: "gm", name: "Google Maps", url_template: "https://www.google.com/maps/search/{q}", category: "Maps", builtin: true },
+        Bang { trigger: "am", name: "Apple Maps", url_template: "https://maps.apple.com/?q={q}", category: "Maps", builtin: true },
+        Bang { trigger: "dir", name: "Apple Maps Directions", url_template: "https://maps.apple.com/?daddr={q}", category: "Maps", builtin: true },
+        Bang { trigger: "osm", name: "OpenStreetMap", url_template: "https://www.openstreetmap.org/search?query={q}", category: "Maps", builtin: true },
+        // Poland / Shopping
+        Bang { trigger: "allegro", name: "Allegro", url_template: "https://allegro.pl/listing?string={q}", category: "Shopping", builtin: true },
+        Bang { trigger: "ceneo", name: "Ceneo", url_template: "https://www.ceneo.pl/;szukaj-{q}", category: "Shopping", builtin: true },
+        Bang { trigger: "olx", name: "OLX", url_template: "https://www.olx.pl/oferty/q-{q}/", category: "Shopping", builtin: true },
+        Bang { trigger: "amz", name: "Amazon PL", url_template: "https://www.amazon.pl/s?k={q}", category: "Shopping", builtin: true },
+        Bang { trigger: "jakdojade", name: "Jakdojade Kraków", url_template: "https://jakdojade.pl/krakow", category: "Maps", builtin: true },
+    ]
+}
+
+/// Resolve a bang at either the start (`!gh blood`) or end (`blood !gh`) of `raw_query`.
+pub fn resolve_bang(raw_query: str, custom_bangs: [Bang]) -> BangResolution {
+    let trimmed = raw_query.trim()
+    if !trimmed.contains("!") { return BangResolution.None }
+
+    let words: Vec<str> = []
+    for w in trimmed.split(" ") {
+        if !w.is_empty() { words.push(w.clone()) }
+    }
+    if words.len() == 0u64 { return BangResolution.None }
+
+    let bang_idx: i64 = -1i64
+    let first = words[0]
+    let last = words[words.len() - 1u64]
+    if first.starts_with("!") && first.len() > 1u64 {
+        bang_idx = 0i64
+    } else if last.starts_with("!") && last.len() > 1u64 {
+        bang_idx = (words.len() - 1u64).to_i64()
+    } else {
+        return BangResolution.None
+    }
+
+    let trig_raw = words[bang_idx.to_u64()]
+    let trig = lower_ascii(trig_raw[1u64..trig_raw.len()].clone())
+    let rest_words: Vec<str> = []
+    for i in 0u64..words.len() {
+        if i.to_i64() != bang_idx { rest_words.push(words[i].clone()) }
+    }
+    let clean = std.text.join(rest_words, " ")
+
+    // Internal search engine bangs (categories, lenses, AI)
+    match trig {
+        "ai" | "ask" | "fast" => return BangResolution.InternalAi { clean_query: clean }
+        "i" | "img" | "images" => return BangResolution.InternalCategory { category: Category.Images, clean_query: clean }
+        "v" | "vid" | "videos" => return BangResolution.InternalCategory { category: Category.Videos, clean_query: clean }
+        "m" | "map" | "maps" => return BangResolution.InternalCategory { category: Category.Map, clean_query: clean }
+        "n" | "news" => return BangResolution.InternalCategory { category: Category.News, clean_query: clean }
+        "dev" | "code" => return BangResolution.InternalLens { lens_id: "dev", clean_query: clean }
+        "forums" | "discuss" => return BangResolution.InternalLens { lens_id: "forums", clean_query: clean }
+        "homelab" | "infra" => return BangResolution.InternalLens { lens_id: "homelab", clean_query: clean }
+        "pl" => return BangResolution.InternalLens { lens_id: "pl", clean_query: clean }
+        "acad" | "academic" => return BangResolution.InternalLens { lens_id: "academic", clean_query: clean }
+        _ => ()
+    }
+
+    // Custom bangs override built-ins
+    for b in custom_bangs {
+        if lower_ascii(b.trigger) == trig {
+            let url = b.url_template.replace("{q}", url_encode(clean))
+            return BangResolution.Redirect { url, bang: trig }
+        }
+    }
+    for b in builtin_bangs() {
+        if b.trigger == trig {
+            let url = b.url_template.replace("{q}", url_encode(clean))
+            return BangResolution.Redirect { url, bang: trig }
+        }
+    }
+    BangResolution.None
+}

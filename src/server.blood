@@ -1,0 +1,641 @@
+/// HTTP server routes, Exchange (reactor fast-path + SSE streaming pull), and concurrent WorkerHandler.
+namespace search
+
+pub const R_HOME: u32 = 0u32
+pub const R_SEARCH: u32 = 1u32
+pub const R_AUTOCOMPLETE: u32 = 2u32
+pub const R_SUGGEST: u32 = 3u32
+pub const R_AI_GET: u32 = 4u32
+pub const R_AI_POST: u32 = 5u32
+pub const R_AI_TEST: u32 = 6u32
+pub const R_SETTINGS_GET: u32 = 7u32
+pub const R_SETTINGS_POST: u32 = 8u32
+pub const R_RULES_POST: u32 = 9u32
+pub const R_LLM_POST: u32 = 10u32
+pub const R_LLM_DEL: u32 = 11u32
+pub const R_LENS_POST: u32 = 12u32
+pub const R_LENS_DEL: u32 = 13u32
+pub const R_BANG_POST: u32 = 14u32
+pub const R_BANG_DEL: u32 = 15u32
+pub const R_FAVICON_PROXY: u32 = 16u32
+pub const R_IMAGE_PROXY: u32 = 17u32
+pub const R_STATS: u32 = 18u32
+pub const R_HEALTHZ: u32 = 19u32
+pub const R_METRICS: u32 = 20u32
+pub const R_OPENSEARCH: u32 = 21u32
+pub const R_FAVICON_SVG: u32 = 22u32
+pub const R_LOGO_SVG: u32 = 23u32
+pub const R_APP_CSS: u32 = 24u32
+pub const R_APP_JS: u32 = 25u32
+
+/// Shared state passed to both the reactor `Exchange` and concurrent `WorkerHandler`.
+pub struct AppState {
+    pub cfg: BootConfig
+    pub store: std.sync.Shared<std.sync.Mutex<Store>>
+    pub cache: std.sync.Shared<std.sync.Mutex<CacheStore>>
+    pub stats: std.sync.Shared<std.sync.Mutex<StatsRegistry>>
+    pub ai_hub: std.sync.Shared<std.sync.Mutex<AiHub>>
+    pub ai_sink: std.sync.Sink<AiJob>
+}
+
+pub fn AppState.share(s: AppState) -> AppState {
+    AppState {
+        cfg: s.cfg.clone(),
+        store: s.store.share(),
+        cache: s.cache.share(),
+        stats: s.stats.share(),
+        ai_hub: s.ai_hub.share(),
+        ai_sink: std.sync.Sink.share<AiJob>(s.ai_sink),
+    }
+}
+
+pub fn AppState.release(move s: AppState) {
+    let AppState { cfg: _, store, cache, stats, ai_hub, ai_sink } = move s
+    std.sync.Sink.release<AiJob>(move ai_sink)
+    std.sync.Shared.release_mutex<AiHub>(move ai_hub)
+    std.sync.Shared.release_mutex<StatsRegistry>(move stats)
+    std.sync.Shared.release_mutex<CacheStore>(move cache)
+    std.sync.Shared.release_mutex<Store>(move store)
+}
+
+priv fn json_resp(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("application/json; charset=utf-8")
+}
+
+priv fn html_resp(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone())
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+priv fn extract_client_ip(req: http.Request) -> str {
+    if req.header("x-forwarded-for") is .Some(xff) {
+        let first = (xff.split(",").get_cloned(0u64) ?? "").trim()
+        if !first.is_empty() { return first }
+    }
+    if req.header("cf-connecting-ip") is .Some(cf) {
+        if !cf.trim().is_empty() { return cf.trim() }
+    }
+    if req.header("x-real-ip") is .Some(xr) {
+        if !xr.trim().is_empty() { return xr.trim() }
+    }
+    "127.0.0.1"
+}
+
+priv fn parse_search_query(req: http.Request, default_lang: str) -> SearchQuery {
+    let params = parse_query_params(req.query())
+    let raw = (params.lookup("q") ?? "").trim()
+    let cat_s = params.lookup("categories") ?? (params.lookup("category") ?? (params.lookup("cat") ?? "general"))
+    let lang = params.lookup("language") ?? (params.lookup("lang") ?? default_lang)
+    let tr_s = params.lookup("time_range") ?? (params.lookup("time") ?? "")
+    let ss_s = params.lookup("safesearch") ?? "0"
+    let page_s = params.lookup("pageno") ?? (params.lookup("page") ?? "1")
+    let lens = params.lookup("lens") ?? ""
+    let fmt = lower_ascii(params.lookup("format") ?? "")
+    let ai_flag = (params.lookup("ai") ?? "") == "1"
+    let nocache = (params.lookup("nocache") ?? "") == "1"
+    let page = (std.num.parse_u64(page_s) ?? 1u64).to_u32()
+    SearchQuery {
+        raw: raw.clone(),
+        clean: raw,
+        category: Category.from_str(cat_s),
+        lang: if lang.is_empty() { "all" } else { lang },
+        time_range: TimeRange.from_str(tr_s),
+        safesearch: (std.num.parse_u64(ss_s) ?? 0u64).to_u8(),
+        page: if page < 1u32 { 1u32 } else { page },
+        lens,
+        format_json: fmt == "json",
+        force_ai: ai_flag,
+        no_cache: nocache,
+        client_ip: extract_client_ip(req),
+        user_agent: req.header("user-agent") ?? "",
+    }
+}
+
+priv fn mint_sid(query: str, now_ns: u64) -> str {
+    let raw = "$query|$now_ns"
+    let h = sha256_hex(std.bytes.of_str(raw).view_of())
+    h[0u64..16u64].clone()
+}
+
+/// Core search execution: bangs -> instant answers -> cache -> parallel engines -> RRF + Kagi Shield -> GPU rerank.
+pub fn run_search(
+    state: AppState,
+    move q: SearchQuery,
+    now_s: i64,
+) -> Result<SearchResponse, str> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let t0 = std.perf.now_ns()
+    let (settings, rules, lenses, custom_bangs) = std.sync.Shared.with_mutex(state.store, { st =>
+        (st.settings.clone(), st.rules.clone(), st.lenses.clone(), st.custom_bangs.clone())
+    })
+
+    // 1. Check Bangs (!gh, !k8s, !gm, !am, !ai, !dev, etc.)
+    match resolve_bang(q.raw, custom_bangs.view_of()) {
+        BangResolution.Redirect { url, bang: _ } => {
+            std.sync.Shared.with_mutex(state.stats, { mut st => st.bang_redirects += 1u64 })
+            return .Err(url)
+        }
+        BangResolution.InternalCategory { category, clean_query } => {
+            q.category = category
+            q.clean = clean_query
+        }
+        BangResolution.InternalLens { lens_id, clean_query } => {
+            q.lens = lens_id
+            q.clean = clean_query
+        }
+        BangResolution.InternalAi { clean_query } => {
+            q.force_ai = true
+            q.clean = clean_query
+        }
+        BangResolution.None => ()
+    }
+
+    std.sync.Shared.with_mutex(state.stats, { mut st => st.total_searches += 1u64 })
+
+    if q.clean.is_empty() {
+        return .Ok(SearchResponse {
+            sid: mint_sid("", t0),
+            query: "",
+            category: q.category,
+            lang: q.lang,
+            time_range: q.time_range,
+            lens: q.lens,
+            page: q.page,
+            results: [],
+            answers: [],
+            infobox: .None,
+            suggestions: [],
+            timings: [],
+            total_ms: 0u64,
+            from_cache: false,
+            reranked: false,
+            auto_ai: false,
+        })
+    }
+
+    // 2. Local instant answers (microseconds, never cached so `uuid`/`unix`/`ip` stay fresh)
+    let answers = evaluate_instant_answers(q)
+    if answers.len() > 0u64 {
+        std.sync.Shared.with_mutex(state.stats, { mut st => st.instant_hits += 1u64 })
+    }
+
+    // 3. Check in-memory TTL cache
+    let ckey = search_cache_key(q)
+    if !q.no_cache {
+        if std.sync.Shared.with_mutex(state.cache, { mut c => c.get_search(ckey, now_s) }) is .Some(cached) {
+            std.sync.Shared.with_mutex(state.stats, { mut st => st.cache_hits += 1u64 })
+            let out = cached
+            out.answers = answers
+            out.total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
+            out.auto_ai = should_auto_ai(q.clean, settings.ai_mode, q.force_ai, out.answers.len() > 0u64)
+            return .Ok(out)
+        }
+    }
+
+    // 4. Find active lens if selected
+    let active_lens: Option<Lens> = .None
+    if !q.lens.is_empty() {
+        for l in lenses {
+            if l.id == q.lens { active_lens = .Some(l.clone()); break }
+        }
+    }
+
+    // 5. Parallel upstream engine fan-out
+    let batch = execute_engines(q, active_lens, settings, state.cfg.engine_timeout_ms, state.stats, now_s)
+
+    // 6. Fuse, deduplicate, apply Kagi Shield rules & Lenses
+    let ranked = if q.category == Category.Images || q.category == Category.Videos || q.category == Category.Map {
+        // Preserve visual/geo order while still filtering blocked domains
+        let filtered: Vec<SearchResult> = []
+        for r in move batch.results {
+            if match_domain_action(r.domain, r.url, rules.view_of()) != DomainAction.Block {
+                filtered.push(move r)
+            }
+        }
+        filtered
+    } else {
+        fuse_and_rank(q.clean, batch.results, rules.view_of(), active_lens)
+    }
+
+    // 7. Optional local GPU cross-encoder reranking (bge-reranker-v2-m3)
+    let reranked = false
+    if settings.reranker_enabled && q.category == Category.General && ranked.len() >= 3u64 {
+        reranked = maybe_neural_rerank(q.clean, mut ranked, settings.reranker_url, settings.reranker_model)
+    }
+
+    let total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
+    let sid = mint_sid(q.clean, t0)
+    let auto_ai = q.category == Category.General && should_auto_ai(q.clean, settings.ai_mode, q.force_ai, answers.len() > 0u64)
+
+    let resp = SearchResponse {
+        sid,
+        query: q.clean,
+        category: q.category,
+        lang: q.lang,
+        time_range: q.time_range,
+        lens: q.lens,
+        page: q.page,
+        results: ranked,
+        answers,
+        infobox: batch.infobox,
+        suggestions: [],
+        timings: batch.timings,
+        total_ms,
+        from_cache: false,
+        reranked,
+        auto_ai,
+    }
+
+    // Cache non-empty responses for instant reloads, pagination, and AI Overview grounding!
+    if resp.results.len() > 0u64 {
+        std.sync.Shared.with_mutex(state.cache, { mut c => c.put_search(ckey, resp, now_s) })
+    }
+    .Ok(resp)
+}
+
+priv fn settings_bundle_json(store: std.sync.Shared<std.sync.Mutex<Store>>) -> str {
+    std.sync.Shared.with_mutex(store, { st =>
+        let b = std.bytes.Bytes.with_capacity(4096u64)
+        b.push_str("{\"settings\":")
+        b.push_str(std.json.encode(st.settings))
+        b.push_str(",\"rules\":")
+        b.push_str(std.json.encode(st.rules))
+        b.push_str(",\"lenses\":")
+        b.push_str(std.json.encode(st.lenses))
+        b.push_str(",\"custom_bangs\":")
+        b.push_str(std.json.encode(st.custom_bangs))
+        b.push_str(",\"llm_profiles\":[")
+        for i in 0u64..st.llm_profiles.len() {
+            if i > 0u64 { b.push_byte(',') }
+            // Never leak full API keys to browser JS unless empty; keep masked preview or empty
+            let p = st.llm_profiles[i].clone()
+            if !p.api_key.is_empty() { p.api_key = "••••••••" }
+            b.push_str(std.json.encode(p))
+        }
+        b.push_str("]}")
+        b.to_str() ?? "{}"
+    })
+}
+
+priv fn resolve_llm_profile(st: Store, requested_id: str) -> Option<LlmProfile> {
+    if !requested_id.is_empty() {
+        for p in st.llm_profiles {
+            if p.id == requested_id { return .Some(p.clone()) }
+        }
+    }
+    st.active_llm()
+}
+
+priv fn handle_worker_route(
+    state: AppState,
+    meta: http.RequestMeta,
+    req: http.Request,
+    now_s: i64,
+) -> http.Outcome needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    match meta.route_id {
+        R_SEARCH => {
+            let def_lang = std.sync.Shared.with_mutex(state.store, { st => st.settings.default_lang.clone() })
+            let q = parse_search_query(req, def_lang)
+            let is_json = q.format_json
+            match run_search(state, move q, now_s) {
+                .Err(redirect_url) => {
+                    http.Outcome.Reply(http.Response.text(302u16, "").with_header("Location", redirect_url))
+                }
+                .Ok(resp) => {
+                    if is_json {
+                        http.Outcome.Reply(json_resp(200u16, render_searxng_json(resp)))
+                    } else {
+                        let (settings, lenses, profiles) = std.sync.Shared.with_mutex(state.store, { st =>
+                            (st.settings.clone(), st.lenses.clone(), st.llm_profiles.clone())
+                        })
+                        http.Outcome.Reply(html_resp(200u16, render_results_html(state.cfg, resp, settings, lenses.view_of(), profiles.view_of())))
+                    }
+                }
+            }
+        }
+        R_AUTOCOMPLETE | R_SUGGEST => {
+            let params = parse_query_params(req.query())
+            let q = (params.lookup("q") ?? "").trim()
+            if q.is_empty() {
+                return http.Outcome.Reply(json_resp(200u16, "[\"\",[]]"))
+            }
+            let key = lower_ascii(q)
+            let items = match std.sync.Shared.with_mutex(state.cache, { mut c => c.get_suggest(key, now_s) }) {
+                .Some(hit) => hit
+                .None => {
+                    let cbangs = std.sync.Shared.with_mutex(state.store, { st => st.custom_bangs.clone() })
+                    let fetched = fetch_autocomplete(q, cbangs.view_of())
+                    std.sync.Shared.with_mutex(state.cache, { mut c => c.put_suggest(key, fetched, now_s) })
+                    fetched
+                }
+            }
+            http.Outcome.Reply(json_resp(200u16, render_autocomplete_json(q, items.view_of())).with_header("Cache-Control", "public, max-age=300"))
+        }
+        R_FAVICON_PROXY => {
+            let params = parse_query_params(req.query())
+            let dom = params.lookup("domain") ?? ""
+            let (ct, body) = fetch_favicon(dom, state.cache, state.store, now_s)
+            http.Outcome.Reply(
+                http.Response.bytes(200u16, move body)
+                    .with_content_type(ct)
+                    .with_header("Cache-Control", "public, max-age=604800")
+            )
+        }
+        R_IMAGE_PROXY => {
+            let params = parse_query_params(req.query())
+            let u = params.lookup("url") ?? ""
+            let sig = params.lookup("sig") ?? ""
+            match fetch_proxied_image(u, sig, state.cfg.secret) {
+                .Ok((ct, body)) => http.Outcome.Reply(
+                    http.Response.bytes(200u16, move body)
+                        .with_content_type(ct)
+                        .with_header("Cache-Control", "public, max-age=86400")
+                )
+                .Err((code, msg)) => http.Outcome.Reply(json_resp(code, "{\"error\":${std.json.encode(msg)}}"))
+            }
+        }
+        R_SETTINGS_GET => {
+            http.Outcome.Reply(json_resp(200u16, settings_bundle_json(state.store)))
+        }
+        R_SETTINGS_POST => {
+            let raw = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+            match try { std.json.decode<AppSettings>(raw)? } {
+                .Ok(next_s) => {
+                    std.sync.Shared.with_mutex(state.store, { mut st => st.save_settings(next_s) })
+                    std.sync.Shared.with_mutex(state.cache, { mut c => c.clear_searches() })
+                    http.Outcome.Reply(json_resp(200u16, "{\"ok\":true}"))
+                }
+                .Err(e) => http.Outcome.Reply(json_resp(400u16, "{\"error\":${std.json.encode("$e")}}"))
+            }
+        }
+        R_RULES_POST => {
+            let raw = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+            match try { std.json.decode<DomainRule>(raw)? } {
+                .Ok(r) => {
+                    std.sync.Shared.with_mutex(state.store, { mut st => st.set_domain_rule(r.pattern, r.action, r.note) })
+                    std.sync.Shared.with_mutex(state.cache, { mut c => c.clear_searches() })
+                    http.Outcome.Reply(json_resp(200u16, "{\"ok\":true}"))
+                }
+                .Err(e) => http.Outcome.Reply(json_resp(400u16, "{\"error\":${std.json.encode("$e")}}"))
+            }
+        }
+        R_LLM_POST => {
+            let raw = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+            match try { std.json.decode<LlmProfile>(raw)? } {
+                .Ok(p) => {
+                    std.sync.Shared.with_mutex(state.store, { mut st => st.upsert_llm_profile(p) })
+                    http.Outcome.Reply(json_resp(200u16, "{\"ok\":true}"))
+                }
+                .Err(e) => http.Outcome.Reply(json_resp(400u16, "{\"error\":${std.json.encode("$e")}}"))
+            }
+        }
+        R_LLM_DEL => {
+            let params = parse_query_params(req.query())
+            let id = params.lookup("id") ?? ""
+            std.sync.Shared.with_mutex(state.store, { mut st => st.delete_llm_profile(id) })
+            http.Outcome.Reply(json_resp(200u16, "{\"ok\":true}"))
+        }
+        R_LENS_POST => {
+            let raw = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+            match try { std.json.decode<Lens>(raw)? } {
+                .Ok(l) => {
+                    std.sync.Shared.with_mutex(state.store, { mut st => st.upsert_lens(l) })
+                    http.Outcome.Reply(json_resp(200u16, "{\"ok\":true}"))
+                }
+                .Err(e) => http.Outcome.Reply(json_resp(400u16, "{\"error\":${std.json.encode("$e")}}"))
+            }
+        }
+        R_LENS_DEL => {
+            let params = parse_query_params(req.query())
+            let id = params.lookup("id") ?? ""
+            std.sync.Shared.with_mutex(state.store, { mut st => st.delete_lens(id) })
+            http.Outcome.Reply(json_resp(200u16, "{\"ok\":true}"))
+        }
+        R_BANG_POST => {
+            let raw = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+            match try { std.json.decode<Bang>(raw)? } {
+                .Ok(bg) => {
+                    std.sync.Shared.with_mutex(state.store, { mut st => st.upsert_bang(bg) })
+                    http.Outcome.Reply(json_resp(200u16, "{\"ok\":true}"))
+                }
+                .Err(e) => http.Outcome.Reply(json_resp(400u16, "{\"error\":${std.json.encode("$e")}}"))
+            }
+        }
+        R_BANG_DEL => {
+            let params = parse_query_params(req.query())
+            let trig = params.lookup("trigger") ?? ""
+            std.sync.Shared.with_mutex(state.store, { mut st => st.delete_bang(trig) })
+            http.Outcome.Reply(json_resp(200u16, "{\"ok\":true}"))
+        }
+        R_AI_TEST => {
+            let cur = std.json.Cursor.new(req.body_bytes())
+            let id = try { cur.str_or("id", "")? } catch { _ => "" }
+            let prof_opt = std.sync.Shared.with_mutex(state.store, { st => resolve_llm_profile(st, id) })
+            match prof_opt {
+                .Some(prof) => {
+                    let (ok, msg, ms) = test_llm_profile(prof)
+                    let b = std.bytes.Bytes.with_capacity(256u64)
+                    b.push_str("{\"ok\":$ok,\"ms\":$ms,\"message\":")
+                    push_json_str(mut b, msg)
+                    b.push_byte('}')
+                    http.Outcome.Reply(json_resp(200u16, b.to_str() ?? "{}"))
+                }
+                .None => http.Outcome.Reply(json_resp(404u16, "{\"ok\":false,\"ms\":0,\"message\":\"LLM profile not found\"}"))
+            }
+        }
+        _ => http.Outcome.Reply(json_resp(404u16, "{\"error\":\"not found\"}"))
+    }
+}
+
+/// Concurrent worker-pool handler for blocking network / SQLite routes.
+pub layer SearchWorker(state: AppState): http.WorkerHandler needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let now_s = std.sys.Clock.wall().ns / 1_000_000_000i64
+        handle_worker_route(state, meta, req, now_s)
+    }
+}
+
+priv fn dispatch_ai_stream(
+    state: AppState,
+    meta: http.RequestMeta,
+    req: http.Request,
+    now_s: i64,
+) -> http.Outcome {
+    let sid = ""
+    let query = ""
+    let llm_id = ""
+    let followup = ""
+    let prev_answer = ""
+
+    if meta.route_id == R_AI_POST {
+        let cur = std.json.Cursor.new(req.body_bytes())
+        sid = try { cur.str_or("sid", "")? } catch { _ => "" }
+        query = try { cur.str_or("q", "")? } catch { _ => "" }
+        llm_id = try { cur.str_or("llm_id", "")? } catch { _ => "" }
+        followup = try { cur.str_or("followup", "")? } catch { _ => "" }
+        prev_answer = try { cur.str_or("prev_answer", "")? } catch { _ => "" }
+    } else {
+        let params = parse_query_params(req.query())
+        sid = params.lookup("sid") ?? ""
+        query = params.lookup("q") ?? ""
+        llm_id = params.lookup("llm_id") ?? ""
+    }
+
+    // Grab grounded sources from the cached search response by `sid` (instant, zero re-fetch!)
+    let sources: Vec<AiSource> = []
+    if !sid.is_empty() {
+        if std.sync.Shared.with_mutex(state.cache, { c => c.get_by_sid(sid, now_s) }) is .Some(sr) {
+            if query.is_empty() { query = sr.query.clone() }
+            let n = std.num.min(sr.results.len(), 8u64)
+            for i in 0u64..n {
+                let r = sr.results[i]
+                sources.push(AiSource {
+                    index: (i + 1u64).to_u32(),
+                    title: r.title.clone(),
+                    url: r.url.clone(),
+                    domain: r.domain.clone(),
+                    snippet: r.content.clone(),
+                })
+            }
+        }
+    }
+
+    let (profile_opt, custom_sys) = std.sync.Shared.with_mutex(state.store, { st =>
+        (resolve_llm_profile(st, llm_id), st.settings.custom_system_prompt.clone())
+    })
+    let profile = match profile_opt {
+        .Some(p) => p
+        .None => LlmProfile { id: "none", name: "Unconfigured", base_url: "", model: "" }
+    }
+
+    std.sync.Shared.with_mutex(state.stats, { mut st => st.ai_requests += 1u64 })
+    let fid = meta.request_id
+    std.sync.Shared.with_mutex(state.ai_hub, { mut h => h.register(fid) })
+
+    let job = AiJob {
+        flight_id: fid,
+        query,
+        followup,
+        prev_answer,
+        sources,
+        profile,
+        custom_system_prompt: custom_sys,
+    }
+    match state.ai_sink.try_send(move job) {
+        .Ok(()) => http.Outcome.Pull { head: http.ResponseHead.sse(), flight: http.FlightId.new(fid) }
+        .Err(_) => {
+            std.sync.Shared.with_mutex(state.ai_hub, { mut h => h.cancel(fid) })
+            http.Outcome.Reply(json_resp(503u16, "{\"error\":\"AI worker queue full\"}"))
+        }
+    }
+}
+
+/// Primary reactor `Exchange` layer: zero-overhead static/health/home/metrics routes + SSE AI streaming pull.
+pub layer SearchExchange(state: AppState): http.Exchange needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        // Fast inline reactor routes
+        b.add(.Get, "/", R_HOME)?
+        b.add(.Get, "/stats", R_STATS)?
+        b.add(.Get, "/healthz", R_HEALTHZ)?
+        b.add(.Get, "/metrics", R_METRICS)?
+        b.add(.Get, "/opensearch.xml", R_OPENSEARCH)?
+        b.add(.Get, "/favicon.svg", R_FAVICON_SVG)?
+        b.add(.Get, "/logo.svg", R_LOGO_SVG)?
+        b.add(.Get, "/static/app.css", R_APP_CSS)?
+        b.add(.Get, "/static/app.js", R_APP_JS)?
+
+        // Streaming SSE AI Overview routes (non-blocking pull backed by AI worker pool)
+        b.add(.Get, "/api/ai", R_AI_GET)?
+        b.add(.Post, "/api/ai", R_AI_POST)?
+
+        // Concurrent worker-pool routes (upstream HTTP & SQLite)
+        b.add_with_plan(.Get, "/search", R_SEARCH, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, "/autocompleter", R_AUTOCOMPLETE, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, "/api/suggest", R_SUGGEST, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, "/proxy/favicon", R_FAVICON_PROXY, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, "/proxy/image", R_IMAGE_PROXY, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, "/api/settings", R_SETTINGS_GET, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/settings", R_SETTINGS_POST, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/rules", R_RULES_POST, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/llm", R_LLM_POST, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Delete, "/api/llm", R_LLM_DEL, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/lenses", R_LENS_POST, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Delete, "/api/lenses", R_LENS_DEL, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/bangs", R_BANG_POST, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Delete, "/api/bangs", R_BANG_DEL, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/ai/test", R_AI_TEST, http.BodyPlan.Worker {})?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let now_s = std.sys.Clock.wall().ns / 1_000_000_000i64
+        match meta.route_id {
+            R_HOME => {
+                let (settings, lenses) = std.sync.Shared.with_mutex(state.store, { st =>
+                    (st.settings.clone(), st.lenses.clone())
+                })
+                http.Outcome.Reply(html_resp(200u16, render_home_html(state.cfg, settings, lenses.view_of())))
+            }
+            R_HEALTHZ => {
+                http.Outcome.Reply(json_resp(200u16, "{\"status\":\"ok\"}"))
+            }
+            R_STATS => {
+                let body = std.sync.Shared.with_mutex(state.stats, { st => st.to_json(now_s) })
+                http.Outcome.Reply(json_resp(200u16, body))
+            }
+            R_METRICS => {
+                let body = std.sync.Shared.with_mutex(state.stats, { st => st.to_prometheus(now_s) })
+                http.Outcome.Reply(http.Response.text(200u16, body).with_content_type("text/plain; version=0.0.4; charset=utf-8"))
+            }
+            R_OPENSEARCH => {
+                http.Outcome.Reply(
+                    http.Response.text(200u16, render_opensearch_xml(state.cfg))
+                        .with_content_type("application/opensearchdescription+xml; charset=utf-8")
+                )
+            }
+            R_FAVICON_SVG => {
+                http.Outcome.Reply(
+                    http.Response.text(200u16, FAVICON_SVG.clone())
+                        .with_content_type("image/svg+xml")
+                        .with_header("Cache-Control", "public, max-age=86400")
+                )
+            }
+            R_LOGO_SVG => {
+                http.Outcome.Reply(
+                    http.Response.text(200u16, LOGO_SVG.clone())
+                        .with_content_type("image/svg+xml")
+                        .with_header("Cache-Control", "public, max-age=86400")
+                )
+            }
+            R_APP_CSS => {
+                http.Outcome.Reply(
+                    http.Response.text(200u16, APP_CSS.clone())
+                        .with_content_type("text/css; charset=utf-8")
+                        .with_header("Cache-Control", "public, max-age=3600")
+                )
+            }
+            R_APP_JS => {
+                http.Outcome.Reply(
+                    http.Response.text(200u16, APP_JS.clone())
+                        .with_content_type("application/javascript; charset=utf-8")
+                        .with_header("Cache-Control", "public, max-age=3600")
+                )
+            }
+            R_AI_GET | R_AI_POST => {
+                dispatch_ai_stream(state, meta, req, now_s)
+            }
+            _ => {
+                let st = if meta.match_status == 405u16 { 405u16 } else { 404u16 }
+                http.Outcome.Reply(json_resp(st, "{\"error\":\"not found\"}"))
+            }
+        }
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        std.sync.Shared.with_mutex(state.ai_hub, { mut h => h.pull(flight.raw(), mut out) })
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        std.sync.Shared.with_mutex(state.ai_hub, { mut h => h.cancel(meta.request_id) })
+    }
+}

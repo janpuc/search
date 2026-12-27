@@ -1,0 +1,622 @@
+/// Local microsecond instant answers: calculator, unit converter, hash/encoding, DOI rewrite,
+/// self-information, color preview, CIDR subnet calculator, and HTTP status codes.
+namespace search
+
+/// Run all local instant answer plugins against `q`. Zero network calls, <100us.
+pub fn evaluate_instant_answers(q: SearchQuery) -> Vec<InstantAnswer> needs { std.sys.Clock, std.sys.Random } {
+    let out: Vec<InstantAnswer> = []
+    let raw = q.clean.trim()
+    if raw.is_empty() { return out }
+
+    if try_self_info(raw, q.client_ip, q.user_agent) is .Some(a) { out.push(move a) }
+    if try_doi(raw) is .Some(a) { out.push(move a) }
+    if try_hash_or_encode(raw) is .Some(a) { out.push(move a) }
+    if try_color(raw) is .Some(a) { out.push(move a) }
+    if try_cidr(raw) is .Some(a) { out.push(move a) }
+    if try_http_status(raw) is .Some(a) { out.push(move a) }
+    if try_unix_time(raw) is .Some(a) { out.push(move a) }
+    if try_unit_convert(raw) is .Some(a) { out.push(move a) }
+    if out.len() == 0u64 {
+        if try_calculator(raw) is .Some(a) { out.push(move a) }
+    }
+    out
+}
+
+// ---------- Self Information ----------
+
+priv fn try_self_info(raw: str, ip: str, ua: str) -> Option<InstantAnswer> {
+    let lo = lower_ascii(raw)
+    if lo == "ip" || lo == "my ip" || lo == "what is my ip" || lo == "whats my ip" || lo == "moje ip" {
+        let shown = if ip.is_empty() { "unknown" } else { ip.clone() }
+        return .Some(InstantAnswer {
+            kind: "self_info",
+            title: "Your IP Address",
+            answer: shown.clone(),
+            subtitle: "Detected from request headers",
+            copy_value: shown,
+        })
+    }
+    if lo == "user agent" || lo == "my user agent" || lo == "ua" || lo == "whoami" {
+        let shown = if ua.is_empty() { "unknown" } else { ua.clone() }
+        return .Some(InstantAnswer {
+            kind: "self_info",
+            title: "Your User-Agent",
+            answer: shown.clone(),
+            subtitle: if ip.is_empty() { "" } else { "IP: $ip" },
+            copy_value: shown,
+        })
+    }
+    .None
+}
+
+// ---------- Open Access DOI Rewrite ----------
+
+priv fn try_doi(raw: str) -> Option<InstantAnswer> {
+    let s = raw.trim()
+    let lo = lower_ascii(s)
+    let doi = if lo.starts_with("doi:") {
+        s[4u64..s.len()].trim()
+    } else if lo.starts_with("https://doi.org/") {
+        s[16u64..s.len()].trim()
+    } else if lo.starts_with("http://doi.org/") {
+        s[15u64..s.len()].trim()
+    } else {
+        s
+    }
+    if !doi.starts_with("10.") || !doi.contains("/") || doi.contains(" ") { return .None }
+    let slash = try { doi.find("/")? } catch { _ => return .None }
+    if slash < 7u64 || slash + 1u64 >= doi.len() { return .None }
+    // Verify registrant digits between `10.` and `/`
+    let bs: [u8] = doi
+    for i in 3u64..slash {
+        let b = bs[i]
+        if !is_ascii_digit(b) && b != '.' { return .None }
+    }
+    .Some(InstantAnswer {
+        kind: "doi",
+        title: "Open Access DOI",
+        answer: doi.clone(),
+        subtitle: "Resolve directly via doi.org or OpenAlex",
+        copy_value: "https://doi.org/$doi",
+        link_url: "https://doi.org/$doi",
+        link_label: "Open via doi.org",
+        detail: "OpenAlex: https://openalex.org/https://doi.org/$doi",
+    })
+}
+
+// ---------- Hash, Encoding & UUID ----------
+
+priv fn try_hash_or_encode(raw: str) -> Option<InstantAnswer> needs { std.sys.Random } {
+    let lo = lower_ascii(raw)
+    if lo == "uuid" || lo == "uuid4" || lo == "guid" {
+        let buf: Vec<u8> = try { std.sys.Random.bytes(16u64)? } catch { _ => Vec.filled(16u64, 0u8) }
+        if buf.len() == 16u64 {
+            buf[6] = (buf[6] & 0x0Fu8) | 0x40u8
+            buf[8] = (buf[8] & 0x3Fu8) | 0x80u8
+        }
+        let h = hex_encode(buf.view_of())
+        let uuid = "${h[0u64..8u64]}-${h[8u64..12u64]}-${h[12u64..16u64]}-${h[16u64..20u64]}-${h[20u64..32u64]}"
+        return .Some(InstantAnswer {
+            kind: "hash",
+            title: "Random UUID v4",
+            answer: uuid.clone(),
+            copy_value: uuid,
+        })
+    }
+    if lo.starts_with("sha256 ") && raw.len() > 7u64 {
+        let input = raw[7u64..raw.len()].clone()
+        let h = sha256_hex(std.bytes.of_str(input).view_of())
+        return .Some(InstantAnswer { kind: "hash", title: "SHA-256", answer: h.clone(), subtitle: input, copy_value: h })
+    }
+    if lo.starts_with("blake2s ") && raw.len() > 8u64 {
+        let input = raw[8u64..raw.len()].clone()
+        let h = blake2s_hex(std.bytes.of_str(input).view_of())
+        return .Some(InstantAnswer { kind: "hash", title: "BLAKE2s-256", answer: h.clone(), subtitle: input, copy_value: h })
+    }
+    if lo.starts_with("blake2b ") && raw.len() > 8u64 {
+        let input = raw[8u64..raw.len()].clone()
+        let h = blake2b_hex(std.bytes.of_str(input).view_of())
+        return .Some(InstantAnswer { kind: "hash", title: "BLAKE2b-512", answer: h.clone(), subtitle: input, copy_value: h })
+    }
+    if lo.starts_with("base64 decode ") && raw.len() > 14u64 {
+        let input = raw[14u64..raw.len()].trim()
+        let dec = base64_decode(input)
+        let text = std.text.from_utf8(dec) ?? "(binary bytes)"
+        return .Some(InstantAnswer { kind: "hash", title: "Base64 Decode", answer: text.clone(), subtitle: input, copy_value: text })
+    }
+    if lo.starts_with("base64 ") && raw.len() > 7u64 {
+        let input = raw[7u64..raw.len()].clone()
+        let enc = base64_encode(std.bytes.of_str(input).view_of())
+        return .Some(InstantAnswer { kind: "hash", title: "Base64 Encode", answer: enc.clone(), subtitle: input, copy_value: enc })
+    }
+    if lo.starts_with("urlencode ") && raw.len() > 10u64 {
+        let input = raw[10u64..raw.len()].clone()
+        let enc = url_encode(input)
+        return .Some(InstantAnswer { kind: "hash", title: "URL Encode", answer: enc.clone(), copy_value: enc })
+    }
+    if lo.starts_with("urldecode ") && raw.len() > 10u64 {
+        let input = raw[10u64..raw.len()].clone()
+        let dec = url_decode(input, true)
+        return .Some(InstantAnswer { kind: "hash", title: "URL Decode", answer: dec.clone(), copy_value: dec })
+    }
+    .None
+}
+
+// ---------- Color Preview ----------
+
+priv fn try_color(raw: str) -> Option<InstantAnswer> {
+    let s = raw.trim()
+    if s.starts_with("#") && (s.len() == 4u64 || s.len() == 7u64) {
+        let hex = s[1u64..s.len()].clone()
+        let bs: [u8] = hex
+        for i in 0u64..bs.len {
+            if hex_nibble(bs[i]) >= 16u8 { return .None }
+        }
+        let r: u8 = if bs.len == 3u64 {
+            let n = hex_nibble(bs[0]); (n << 4u8) | n
+        } else {
+            (hex_nibble(bs[0]) << 4u8) | hex_nibble(bs[1])
+        }
+        let g: u8 = if bs.len == 3u64 {
+            let n = hex_nibble(bs[1]); (n << 4u8) | n
+        } else {
+            (hex_nibble(bs[2]) << 4u8) | hex_nibble(bs[3])
+        }
+        let b: u8 = if bs.len == 3u64 {
+            let n = hex_nibble(bs[2]); (n << 4u8) | n
+        } else {
+            (hex_nibble(bs[4]) << 4u8) | hex_nibble(bs[5])
+        }
+        let upper = lower_ascii(s)
+        return .Some(InstantAnswer {
+            kind: "color",
+            title: "Color Preview",
+            answer: upper.clone(),
+            subtitle: "rgb($r, $g, $b)",
+            copy_value: upper.clone(),
+            swatch_css: upper,
+        })
+    }
+    .None
+}
+
+// ---------- CIDR Subnet Calculator ----------
+
+priv fn parse_ipv4(s: str) -> Option<u32> {
+    let parts = s.split(".")
+    if parts.len() != 4u64 { return .None }
+    let acc: u32 = 0u32
+    for p in parts {
+        if p.is_empty() || p.len() > 3u64 { return .None }
+        let n = std.num.parse_u64(p) ?? 999u64
+        if n > 255u64 { return .None }
+        acc = (acc << 8u32) | n.to_u32()
+    }
+    .Some(acc)
+}
+
+priv fn fmt_ipv4(ip: u32) -> str {
+    let a = (ip >> 24u32) & 255u32
+    let b = (ip >> 16u32) & 255u32
+    let c = (ip >> 8u32) & 255u32
+    let d = ip & 255u32
+    "$a.$b.$c.$d"
+}
+
+priv fn try_cidr(raw: str) -> Option<InstantAnswer> {
+    let s = raw.trim()
+    if !s.contains("/") || s.contains(" ") { return .None }
+    let slash = try { s.find("/")? } catch { _ => return .None }
+    let ip = match parse_ipv4(s[0u64..slash].clone()) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let prefix = std.num.parse_u64(s[slash + 1u64..s.len()].clone()) ?? 99u64
+    if prefix > 32u64 { return .None }
+    let mask: u32 = if prefix == 0u64 { 0u32 } else { 0xFFFFFFFFu32 << (32u64 - prefix).to_u32() }
+    let net = ip & mask
+    let bcast = net | (mask ^ 0xFFFFFFFFu32)
+    let total_hosts: u64 = 1u64 << (32u64 - prefix)
+    let usable: u64 = if prefix <= 30u64 { total_hosts - 2u64 } else if prefix == 31u64 { 2u64 } else { 1u64 }
+    let first_h = if prefix <= 30u64 { fmt_ipv4(net + 1u32) } else { fmt_ipv4(net) }
+    let last_h = if prefix <= 30u64 { fmt_ipv4(bcast - 1u32) } else { fmt_ipv4(bcast) }
+    .Some(InstantAnswer {
+        kind: "cidr",
+        title: "IPv4 Subnet Calculator",
+        answer: "${fmt_ipv4(net)}/$prefix ($usable usable hosts)",
+        subtitle: "Range: $first_h - $last_h · Broadcast: ${fmt_ipv4(bcast)}",
+        detail: "Netmask: ${fmt_ipv4(mask)} · Total IPs: $total_hosts",
+        copy_value: "${fmt_ipv4(net)}/$prefix",
+    })
+}
+
+// ---------- HTTP Status Codes ----------
+
+priv fn try_http_status(raw: str) -> Option<InstantAnswer> {
+    let lo = lower_ascii(raw)
+    if !lo.starts_with("http ") { return .None }
+    let code_s = lo[5u64..lo.len()].trim()
+    let desc: str = match code_s {
+        "200" => "200 OK - Standard success response"
+        "201" => "201 Created - Resource created"
+        "204" => "204 No Content - Success with empty body"
+        "301" => "301 Moved Permanently - Permanent redirect"
+        "302" => "302 Found - Temporary redirect"
+        "304" => "304 Not Modified - Cached response still valid"
+        "307" => "307 Temporary Redirect - Preserves method and body"
+        "308" => "308 Permanent Redirect - Preserves method and body"
+        "400" => "400 Bad Request - Malformed request syntax"
+        "401" => "401 Unauthorized - Authentication required"
+        "403" => "403 Forbidden - Authenticated but lacks permission"
+        "404" => "404 Not Found - Resource does not exist"
+        "405" => "405 Method Not Allowed - HTTP verb not permitted"
+        "408" => "408 Request Timeout - Server timed out waiting"
+        "409" => "409 Conflict - State conflict on target resource"
+        "413" => "413 Content Too Large - Payload exceeds server limit"
+        "418" => "418 I'm a teapot - RFC 2324 April Fools status"
+        "422" => "422 Unprocessable Content - Semantic validation error"
+        "429" => "429 Too Many Requests - Rate limit exceeded"
+        "500" => "500 Internal Server Error - Unhandled server failure"
+        "502" => "502 Bad Gateway - Invalid upstream response"
+        "503" => "503 Service Unavailable - Overloaded or maintenance"
+        "504" => "504 Gateway Timeout - Upstream did not respond in time"
+        _ => ""
+    }
+    if desc.is_empty() { return .None }
+    .Some(InstantAnswer {
+        kind: "http",
+        title: "HTTP Status Code",
+        answer: desc,
+        link_url: "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/$code_s",
+        link_label: "MDN Docs",
+    })
+}
+
+// ---------- Unix Timestamp ----------
+
+priv fn try_unix_time(raw: str) -> Option<InstantAnswer> needs { std.sys.Clock } {
+    let lo = lower_ascii(raw)
+    if lo == "unix" || lo == "unix time" || lo == "timestamp" || lo == "epoch" {
+        let now_s = std.sys.Clock.wall().ns / 1_000_000_000i64
+        return .Some(InstantAnswer {
+            kind: "time",
+            title: "Current Unix Timestamp",
+            answer: "$now_s",
+            subtitle: "Seconds since 1970-01-01T00:00:00Z",
+            copy_value: "$now_s",
+        })
+    }
+    .None
+}
+
+// ---------- Unit Converter ----------
+
+priv fn unit_factor(unit: str) -> Option<(str, f64)> {
+    match unit {
+        // Length -> meters
+        "mm" | "millimeter" | "millimeters" => .Some(("len", 0.001))
+        "cm" | "centimeter" | "centimeters" => .Some(("len", 0.01))
+        "m" | "meter" | "meters" | "metre" | "metres" => .Some(("len", 1.0))
+        "km" | "kilometer" | "kilometers" | "kilometre" | "kilometres" => .Some(("len", 1000.0))
+        "in" | "inch" | "inches" => .Some(("len", 0.0254))
+        "ft" | "foot" | "feet" => .Some(("len", 0.3048))
+        "yd" | "yard" | "yards" => .Some(("len", 0.9144))
+        "mi" | "mile" | "miles" => .Some(("len", 1609.344))
+        // Mass -> grams
+        "mg" | "milligram" | "milligrams" => .Some(("mass", 0.001))
+        "g" | "gram" | "grams" => .Some(("mass", 1.0))
+        "kg" | "kilogram" | "kilograms" | "kilo" => .Some(("mass", 1000.0))
+        "t" | "tonne" | "tonnes" => .Some(("mass", 1_000_000.0))
+        "oz" | "ounce" | "ounces" => .Some(("mass", 28.349523125))
+        "lb" | "lbs" | "pound" | "pounds" => .Some(("mass", 453.59237))
+        // Data -> bytes
+        "b" | "byte" | "bytes" => .Some(("data", 1.0))
+        "kb" => .Some(("data", 1000.0))
+        "mb" => .Some(("data", 1_000_000.0))
+        "gb" => .Some(("data", 1_000_000_000.0))
+        "tb" => .Some(("data", 1_000_000_000_000.0))
+        "kib" => .Some(("data", 1024.0))
+        "mib" => .Some(("data", 1_048_576.0))
+        "gib" => .Some(("data", 1_073_741_824.0))
+        "tib" => .Some(("data", 1_099_511_627_776.0))
+        // Speed -> m/s
+        "m/s" | "mps" => .Some(("speed", 1.0))
+        "km/h" | "kph" | "kmh" => .Some(("speed", 1.0 / 3.6))
+        "mph" => .Some(("speed", 0.44704))
+        "kn" | "kt" | "knot" | "knots" => .Some(("speed", 0.5144444444))
+        // Time -> seconds
+        "ms" | "millisecond" | "milliseconds" => .Some(("time", 0.001))
+        "s" | "sec" | "secs" | "second" | "seconds" => .Some(("time", 1.0))
+        "min" | "mins" | "minute" | "minutes" => .Some(("time", 60.0))
+        "h" | "hr" | "hrs" | "hour" | "hours" => .Some(("time", 3600.0))
+        "d" | "day" | "days" => .Some(("time", 86400.0))
+        "wk" | "week" | "weeks" => .Some(("time", 604800.0))
+        // Volume -> liters
+        "ml" | "milliliter" | "milliliters" => .Some(("vol", 0.001))
+        "l" | "liter" | "liters" | "litre" | "litres" => .Some(("vol", 1.0))
+        "gal" | "gallon" | "gallons" => .Some(("vol", 3.785411784))
+        "cup" | "cups" => .Some(("vol", 0.2365882365))
+        "floz" => .Some(("vol", 0.02957352956))
+        // CSS -> px (base 16px)
+        "px" => .Some(("css", 1.0))
+        "rem" | "em" => .Some(("css", 16.0))
+        "pt" => .Some(("css", 1.3333333333))
+        _ => .None
+    }
+}
+
+priv fn temp_unit(u: str) -> str {
+    match u {
+        "c" | "°c" | "celsius" | "centigrade" => "c"
+        "f" | "°f" | "fahrenheit" => "f"
+        "k" | "kelvin" => "k"
+        _ => ""
+    }
+}
+
+priv fn try_unit_convert(raw: str) -> Option<InstantAnswer> {
+    let lo = lower_ascii(raw)
+    let words: Vec<str> = []
+    for w in lo.split(" ") {
+        if !w.is_empty() { words.push(w.clone()) }
+    }
+    // Support `<num> <from> to|in|na <to>` OR `<num><from> to|in <to>`
+    let val_str = ""
+    let from_u = ""
+    let to_u = ""
+    if words.len() == 4u64 && (words[2] == "to" || words[2] == "in" || words[2] == "na" || words[2] == "->") {
+        val_str = words[0].clone()
+        from_u = words[1].clone()
+        to_u = words[3].clone()
+    } else if words.len() == 3u64 && (words[1] == "to" || words[1] == "in" || words[1] == "na" || words[1] == "->") {
+        // Split leading number from attached unit like `100km`
+        let w0 = words[0]
+        let bs: [u8] = w0
+        let split_at: u64 = 0u64
+        while split_at < bs.len && (is_ascii_digit(bs[split_at]) || bs[split_at] == '.' || bs[split_at] == '-') {
+            split_at += 1u64
+        }
+        if split_at == 0u64 || split_at >= bs.len { return .None }
+        val_str = w0[0u64..split_at].clone()
+        from_u = w0[split_at..bs.len].clone()
+        to_u = words[2].clone()
+    } else {
+        return .None
+    }
+    let val = try { std.num.parse_f64(val_str)? } catch { _ => return .None }
+
+    // Temperature special case
+    let tf = temp_unit(from_u)
+    let tt = temp_unit(to_u)
+    if !tf.is_empty() && !tt.is_empty() {
+        let c: f64 = if tf == "c" { val } else if tf == "f" { (val - 32.0) * 5.0 / 9.0 } else { val - 273.15 }
+        let res: f64 = if tt == "c" { c } else if tt == "f" { c * 9.0 / 5.0 + 32.0 } else { c + 273.15 }
+        let ans = "${format_f64_clean(res)} ${to_u}"
+        return .Some(InstantAnswer {
+            kind: "unit",
+            title: "Unit Converter",
+            answer: ans.clone(),
+            subtitle: "${format_f64_clean(val)} $from_u",
+            copy_value: format_f64_clean(res),
+        })
+    }
+
+    if unit_factor(from_u) is .Some((dim1, f1)) {
+        if unit_factor(to_u) is .Some((dim2, f2)) {
+            if dim1 == dim2 && f2 != 0.0 {
+                let res = val * f1 / f2
+                let ans = "${format_f64_clean(res)} $to_u"
+                return .Some(InstantAnswer {
+                    kind: "unit",
+                    title: "Unit Converter",
+                    answer: ans.clone(),
+                    subtitle: "${format_f64_clean(val)} $from_u",
+                    copy_value: format_f64_clean(res),
+                })
+            }
+        }
+    }
+    .None
+}
+
+// ---------- Basic Calculator (Recursive Descent) ----------
+
+priv struct CalcParser {
+    src: str
+    pos: u64 = 0u64
+    has_op: bool = false
+    ok: bool = true
+}
+
+priv fn CalcParser.skip_ws(mut p: CalcParser) {
+    let bs: [u8] = p.src
+    while p.pos < bs.len && is_ascii_space(bs[p.pos]) { p.pos += 1u64 }
+}
+
+priv fn CalcParser.peek(p: CalcParser) -> u8 {
+    let bs: [u8] = p.src
+    if p.pos < bs.len { bs[p.pos] } else { 0u8 }
+}
+
+priv fn CalcParser.parse_expr(mut p: CalcParser) -> f64 {
+    let left = p.parse_term()
+    while p.ok {
+        p.skip_ws()
+        let c = p.peek()
+        if c == '+' {
+            p.pos += 1u64
+            p.has_op = true
+            left = left + p.parse_term()
+        } else if c == '-' {
+            p.pos += 1u64
+            p.has_op = true
+            left = left - p.parse_term()
+        } else {
+            break
+        }
+    }
+    left
+}
+
+priv fn CalcParser.parse_term(mut p: CalcParser) -> f64 {
+    let left = p.parse_power()
+    while p.ok {
+        p.skip_ws()
+        let c = p.peek()
+        if c == '*' || c == 'x' {
+            p.pos += 1u64
+            p.has_op = true
+            left = left * p.parse_power()
+        } else if c == '/' {
+            p.pos += 1u64
+            p.has_op = true
+            let rhs = p.parse_power()
+            if rhs == 0.0 { p.ok = false; return 0.0 }
+            left = left / rhs
+        } else if c == '%' {
+            p.pos += 1u64
+            p.has_op = true
+            let rhs = p.parse_power()
+            if rhs == 0.0 { p.ok = false; return 0.0 }
+            left = left - std.f64.floor(left / rhs) * rhs
+        } else {
+            break
+        }
+    }
+    left
+}
+
+priv fn CalcParser.parse_power(mut p: CalcParser) -> f64 {
+    let base = p.parse_unary()
+    p.skip_ws()
+    if p.peek() == '^' {
+        p.pos += 1u64
+        p.has_op = true
+        let exp = p.parse_power()
+        return std.f64.pow(base, exp)
+    }
+    base
+}
+
+priv fn CalcParser.parse_unary(mut p: CalcParser) -> f64 {
+    p.skip_ws()
+    let c = p.peek()
+    if c == '-' {
+        p.pos += 1u64
+        return -p.parse_unary()
+    }
+    if c == '+' {
+        p.pos += 1u64
+        return p.parse_unary()
+    }
+    p.parse_primary()
+}
+
+priv fn CalcParser.parse_primary(mut p: CalcParser) -> f64 {
+    p.skip_ws()
+    let c = p.peek()
+    if c == '(' {
+        p.pos += 1u64
+        let v = p.parse_expr()
+        p.skip_ws()
+        if p.peek() == ')' { p.pos += 1u64 } else { p.ok = false }
+        return v
+    }
+    // Identifier (function or constant)
+    if is_ascii_alpha(c) {
+        let start = p.pos
+        let bs: [u8] = p.src
+        while p.pos < bs.len && (is_ascii_alnum(bs[p.pos]) || bs[p.pos] == '_') { p.pos += 1u64 }
+        let name = lower_ascii(p.src[start..p.pos].clone())
+        if name == "pi" { return std.f64.PI }
+        if name == "e" { return std.f64.E }
+        p.skip_ws()
+        if p.peek() != '(' { p.ok = false; return 0.0 }
+        p.pos += 1u64
+        p.has_op = true
+        let arg = p.parse_expr()
+        p.skip_ws()
+        if p.peek() == ')' { p.pos += 1u64 } else { p.ok = false }
+        return match name {
+            "sqrt" => if arg < 0.0 { p.ok = false; 0.0 } else { std.f64.sqrt(arg) }
+            "abs" => if arg < 0.0 { -arg } else { arg }
+            "ln" => if arg <= 0.0 { p.ok = false; 0.0 } else { std.f64.ln(arg) }
+            "log" | "log10" => if arg <= 0.0 { p.ok = false; 0.0 } else { std.f64.log10(arg) }
+            "log2" => if arg <= 0.0 { p.ok = false; 0.0 } else { std.f64.log2(arg) }
+            "exp" => std.f64.exp(arg)
+            "floor" => std.f64.floor(arg)
+            "ceil" => std.f64.ceil(arg)
+            "round" => std.f64.floor(arg + 0.5)
+            "cbrt" => std.f64.cbrt(arg)
+            _ => { p.ok = false; 0.0 }
+        }
+    }
+    // Hex 0x... or Binary 0b...
+    let bs: [u8] = p.src
+    if c == '0' && p.pos + 2u64 < bs.len && (bs[p.pos + 1u64] == 'x' || bs[p.pos + 1u64] == 'X') {
+        p.pos += 2u64
+        p.has_op = true
+        let acc: u64 = 0u64
+        let digits = 0u64
+        while p.pos < bs.len {
+            let d = hex_nibble(bs[p.pos])
+            if d >= 16u8 { break }
+            acc = (acc << 4u64) | d.to_u64()
+            p.pos += 1u64
+            digits += 1u64
+        }
+        if digits == 0u64 { p.ok = false; return 0.0 }
+        return acc.to_f64()
+    }
+    // Decimal number
+    let start = p.pos
+    let has_dot = false
+    while p.pos < bs.len {
+        let ch = bs[p.pos]
+        if is_ascii_digit(ch) {
+            p.pos += 1u64
+        } else if ch == '.' && !has_dot {
+            has_dot = true
+            p.pos += 1u64
+        } else if ch == '_' {
+            p.pos += 1u64
+        } else {
+            break
+        }
+    }
+    if p.pos == start { p.ok = false; return 0.0 }
+    let raw_num = p.src[start..p.pos].clone()
+    let num_s = raw_num.replace("_", "")
+    match try { std.num.parse_f64(num_s)? } {
+        .Ok(v) => v
+        .Err(_) => { p.ok = false; 0.0 }
+    }
+}
+
+pub fn try_calculator(raw: str) -> Option<InstantAnswer> {
+    let s = raw.trim()
+    if s.is_empty() || s.len() > 120u64 { return .None }
+    let expr = if s.starts_with("=") { s[1u64..s.len()].trim() } else { s }
+    // Quick guard: must contain at least one digit
+    let bs: [u8] = expr
+    let has_digit = false
+    for i in 0u64..bs.len {
+        if is_ascii_digit(bs[i]) { has_digit = true; break }
+    }
+    if !has_digit { return .None }
+
+    let p = CalcParser { src: expr.clone() }
+    let val = p.parse_expr()
+    p.skip_ws()
+    if !p.ok || !p.has_op || p.pos != expr.len() || std.f64.is_nan(val) || std.f64.is_infinite(val) {
+        return .None
+    }
+    let ans = format_f64_clean(val)
+    .Some(InstantAnswer {
+        kind: "calc",
+        title: "Calculator",
+        answer: ans.clone(),
+        subtitle: "$expr =",
+        copy_value: ans,
+    })
+}
