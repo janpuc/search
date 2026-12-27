@@ -17,7 +17,9 @@ priv const ICON_BRAND: str = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 64 6
 priv fn push_doc_head(mut b: std.bytes.Bytes, title: str, theme: str, instance_name: str) {
     b.push_str("<!DOCTYPE html><html lang=\"en\" data-theme=\"")
     push_html_escaped(mut b, theme)
-    b.push_str("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+    b.push_str("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover\">")
+    b.push_str("<meta name=\"theme-color\" content=\"#1e1e2e\" media=\"(prefers-color-scheme: dark)\">")
+    b.push_str("<meta name=\"theme-color\" content=\"#eff1f5\" media=\"(prefers-color-scheme: light)\">")
     b.push_str("<title>")
     push_html_escaped(mut b, title)
     b.push_str("</title>")
@@ -25,7 +27,7 @@ priv fn push_doc_head(mut b: std.bytes.Bytes, title: str, theme: str, instance_n
     b.push_str("<link rel=\"search\" type=\"application/opensearchdescription+xml\" title=\"")
     push_html_escaped(mut b, instance_name)
     b.push_str("\" href=\"/opensearch.xml\">")
-    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css?v=0.3.2\" fetchpriority=\"high\">")
+    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css?v=0.3.3\" fetchpriority=\"high\">")
     b.push_str("<script>try{var t=localStorage.getItem('search_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>")
     b.push_str("</head><body><div id=\"load-bar\" class=\"load-bar\"></div>")
 }
@@ -126,10 +128,10 @@ priv fn push_modals(mut b: std.bytes.Bytes) {
     b.push_str("<div class=\"cfg-row\"><span>Show shortcuts</span><kbd>?</kbd></div>")
     b.push_str("</div></div></div>")
 
-    // Lightbox
-    b.push_str("<div id=\"lightbox\" class=\"lightbox\"><img id=\"lb-img\" alt=\"\"><div class=\"lightbox-bar\"><span id=\"lb-title\"></span><a id=\"lb-page\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Page</a><a id=\"lb-raw\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Image</a></div></div>")
+    // Lightbox (with visible close button for touch devices)
+    b.push_str("<div id=\"lightbox\" class=\"lightbox\"><button id=\"lb-close\" class=\"icon-btn lb-close\" type=\"button\" aria-label=\"Close\">$ICON_CLEAR</button><img id=\"lb-img\" alt=\"\"><div class=\"lightbox-bar\"><span id=\"lb-title\"></span><a id=\"lb-page\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Page</a><a id=\"lb-raw\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Image</a></div></div>")
 
-    b.push_str("<script src=\"/static/app.js?v=0.3.2\" defer></script></body></html>")
+    b.push_str("<script src=\"/static/app.js?v=0.3.3\" defer></script></body></html>")
 }
 
 /// Serene, uncluttered home page.
