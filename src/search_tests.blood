@@ -130,6 +130,20 @@ test "parsers decode bing rss, github, stackoverflow, and autocomplete" {
     let ac = parse_autocomplete_json(std.bytes.of_str(ac_json).view_of())
     assert ac.len() == 3u64
     assert ac[0] == "kubernetes"
+
+    let ddg_html = r##"<a rel="nofollow" class="result__a" href="https://cilium.io/">Cilium - eBPF Networking</a><a class="result__snippet" href="https://cilium.io/">Cloud native <b>eBPF</b> networking.</a>"##
+    let dh = parse_ddg_html(ddg_html)
+    assert dh.len() == 1u64
+    assert dh[0].url == "https://cilium.io/"
+    assert dh[0].content.contains("eBPF networking")
+
+    // Anti-poisoning gate rejects unrelated Bing canary results
+    let poisoned: Vec<SearchResult> = [
+        SearchResult { title: "One Piece Anime", url: "https://anime.example/1", domain: "anime.example", content: "watch anime" },
+        SearchResult { title: "Best Netflix Shows", url: "https://tv.example/2", domain: "tv.example", content: "streaming" },
+    ]
+    assert !is_batch_relevant("what is cilium ebpf", poisoned.view_of())
+    assert is_batch_relevant("what is cilium ebpf", dh.view_of())
 }
 
 test "RRF fusion deduplicates engines and enforces Kagi Shield rules" {

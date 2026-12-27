@@ -1,7 +1,7 @@
 /// Parallel upstream metasearch orchestrator & autocomplete fetcher.
 namespace search
 
-pub const BROWSER_UA: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+pub const BROWSER_UA: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 pub const BOT_UA: str = "SearchEngine/1.0 (https://search.janpuc.com; contact@janpuc.com)"
 
 priv struct DispatchSlot {
@@ -20,8 +20,56 @@ priv fn build_get(url: str, ua: str, accept_lang: str, timeout_ms: u64, max_byte
         })
         .with_max_response_bytes(max_bytes)
     let r2 = (move r).with_header("User-Agent", ua) ?? http.ClientRequest.get(url)
-    let r3 = (move r2).with_header("Accept-Language", accept_lang) ?? http.ClientRequest.get(url)
-    r3
+    let r3 = (move r2).with_header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8") ?? http.ClientRequest.get(url)
+    let r4 = (move r3).with_header("Accept-Language", accept_lang) ?? http.ClientRequest.get(url)
+    r4
+}
+
+priv fn build_form_post(url: str, form_body: str, referer: str, accept_lang: str, timeout_ms: u64, max_bytes: u64) -> http.ClientRequest {
+    let r = http.ClientRequest.post(url)
+        .with_text_body(form_body)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: std.num.min(timeout_ms, 1800u64),
+            headers_ms: timeout_ms,
+            total_ms: timeout_ms + 800u64,
+            idle_ms: timeout_ms,
+        })
+        .with_max_response_bytes(max_bytes)
+    let r1 = (move r).with_header("User-Agent", BROWSER_UA) ?? http.ClientRequest.post(url)
+    let r2 = (move r1).with_header("Content-Type", "application/x-www-form-urlencoded") ?? http.ClientRequest.post(url)
+    let r3 = (move r2).with_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8") ?? http.ClientRequest.post(url)
+    let r4 = (move r3).with_header("Accept-Language", accept_lang) ?? http.ClientRequest.post(url)
+    let r5 = (move r4).with_header("Referer", referer) ?? http.ClientRequest.post(url)
+    r5
+}
+
+priv fn ddg_region_param(lang: str) -> str {
+    if lang == "pl" { "pl-pl" }
+    else if lang == "en" || lang == "en-US" { "us-en" }
+    else { "" }
+}
+
+priv fn ddg_time_param(t: TimeRange) -> str {
+    match t {
+        TimeRange.Day => "&df=d"
+        TimeRange.Week => "&df=w"
+        TimeRange.Month => "&df=m"
+        TimeRange.Year => "&df=y"
+        TimeRange.Any => ""
+    }
+}
+
+/// Anti-poisoning check: reject engine batches where fewer than 25% of results match any meaningful query token.
+pub fn is_batch_relevant(query: str, results: [SearchResult]) -> bool {
+    if results.len == 0u64 { return false }
+    let toks = meaningful_tokens(query)
+    if toks.len() == 0u64 { return true }
+    let matched: u64 = 0u64
+    for i in 0u64..results.len {
+        let (_, _, _, hits) = count_token_hits(toks.view_of(), results[i].title, results[i].domain, results[i].content)
+        if hits > 0u64 { matched += 1u64 }
+    }
+    matched * 4u64 >= results.len
 }
 
 priv fn has_polish_chars(s: str) -> bool {
@@ -127,7 +175,7 @@ pub fn execute_engines(
     let allowed = std.sync.Shared.with_mutex(stats, { st =>
         let m = Map.new<str, bool>()
         for name in [
-            "bing", "bing_html", "brave", "wikipedia", "wikipedia_pl", "wiki_summary",
+            "duckduckgo", "ddg_lite", "bing", "bing_html", "brave", "wikipedia", "wikipedia_pl", "wiki_summary",
             "ddg_ia", "github", "stackoverflow", "archwiki", "hn", "mdn", "crates",
             "bing_images", "bing_videos", "openstreetmap", "bing_news", "gnews",
         ] {
@@ -138,17 +186,34 @@ pub fn execute_engines(
 
     match q.category {
         Category.General => {
-            // 1. Bing Web RSS (instant, clean direct URLs) on page 1 without time range
-            if (allowed.lookup("bing") ?? true) && lens_allows_engine(lens, "bing") {
-                if page == 1u32 && q.time_range == TimeRange.Any {
-                    let u = "https://www.bing.com/search?q=$enc_q${bing_mkt_param(eff_lang)}&format=rss"
-                    slots.push(DispatchSlot { engine: "bing", kind: "bing_rss", req: build_get(u, BROWSER_UA, al, timeout_ms, 524_288u64) })
+            // 1. DuckDuckGo HTML & Lite (primary unpoisoned general web engines with region & time filters)
+            let kl = ddg_region_param(eff_lang)
+            let df = ddg_time_param(q.time_range)
+            if (allowed.lookup("duckduckgo") ?? true) && lens_allows_engine(lens, "bing") {
+                let form = if page > 1u32 {
+                    let s_off: u32 = (page - 1u32) * 10u32
+                    "q=$enc_q&kl=$kl$df&s=$s_off&dc=${s_off + 1u32}&v=l"
+                } else {
+                    "q=$enc_q&kl=$kl$df"
                 }
-                // Also fetch Bing HTML (gives richer snippets, pagination, and time filters)
-                if (allowed.lookup("bing_html") ?? true) {
-                    let u2 = "https://www.bing.com/search?q=$enc_q&count=15&first=$first_idx${bing_mkt_param(eff_lang)}${bing_time_filter(q.time_range)}"
-                    slots.push(DispatchSlot { engine: "bing_html", kind: "bing_html", req: build_get(u2, BROWSER_UA, al, timeout_ms, 786_432u64) })
-                }
+                slots.push(DispatchSlot {
+                    engine: "duckduckgo",
+                    kind: "ddg_html",
+                    req: build_form_post("https://html.duckduckgo.com/html/", form, "https://html.duckduckgo.com/", al, timeout_ms, 524_288u64),
+                })
+            }
+            if page == 1u32 && (allowed.lookup("ddg_lite") ?? true) && lens_allows_engine(lens, "bing") {
+                let form = "q=$enc_q&kl=$kl$df"
+                slots.push(DispatchSlot {
+                    engine: "ddg_lite",
+                    kind: "ddg_lite",
+                    req: build_form_post("https://lite.duckduckgo.com/lite/", form, "https://lite.duckduckgo.com/", al, timeout_ms, 262_144u64),
+                })
+            }
+            // Bing Web RSS (fast fallback, strictly validated by anti-poisoning gate)
+            if page == 1u32 && q.time_range == TimeRange.Any && (allowed.lookup("bing") ?? true) && lens_allows_engine(lens, "bing") {
+                let u = "https://www.bing.com/search?q=$enc_q${bing_mkt_param(eff_lang)}&format=rss"
+                slots.push(DispatchSlot { engine: "bing", kind: "bing_rss", req: build_get(u, BROWSER_UA, al, timeout_ms, 524_288u64) })
             }
 
             // 2. Optional Brave Search API (BYOK)
@@ -268,12 +333,25 @@ pub fn execute_engines(
                         wiki_box = parse_wikipedia_summary(raw_bytes)
                     } else if kind == "ddg_ia" {
                         ddg_box = parse_ddg_instant(raw_bytes)
+                    } else if kind == "ddg_html" {
+                        let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
+                        parsed = parse_ddg_html(txt)
+                    } else if kind == "ddg_lite" {
+                        let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
+                        parsed = parse_ddg_lite(txt)
                     } else if kind == "bing_rss" {
                         let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
-                        parsed = parse_bing_rss(txt)
+                        let cand = parse_bing_rss(txt)
+                        // Drop Microsoft anti-bot poisoned responses automatically
+                        if is_batch_relevant(q.clean, cand.view_of()) {
+                            parsed = move cand
+                        }
                     } else if kind == "bing_html" {
                         let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
-                        parsed = parse_bing_html(txt)
+                        let cand = parse_bing_html(txt)
+                        if is_batch_relevant(q.clean, cand.view_of()) {
+                            parsed = move cand
+                        }
                     } else if kind == "bing_images" {
                         let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
                         parsed = parse_bing_images(txt)

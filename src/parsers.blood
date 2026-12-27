@@ -48,6 +48,85 @@ priv fn make_result(title: str, raw_url: str, content: str, engine: str, rank: u
     })
 }
 
+// ---------- DuckDuckGo HTML (POST https://html.duckduckgo.com/html/ — primary unpoisoned web engine) ----------
+
+pub fn parse_ddg_html(body: str) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let pos: u64 = 0u64
+    let rank: u32 = 1u32
+    while out.len() < 20u64 {
+        let a_pos = try { body.find_from("class=\"result__a\"", pos)? } catch { _ => break }
+        let href_opt = find_between(body, "href=\"", "\"", a_pos)
+        let .Some((raw_href, after_href)) = href_opt else { break }
+        let gt = try { body.find_from(">", after_href - 1u64)? } catch { _ => break }
+        let a_end = try { body.find_from("</a>", gt + 1u64)? } catch { _ => break }
+        let title = strip_html_tags(body[gt + 1u64..a_end].clone())
+        pos = a_end + 4u64
+
+        // Snippet appears shortly after in class="result__snippet"
+        let next_a = try { body.find_from("class=\"result__a\"", pos)? } catch { _ => body.len() }
+        let snippet = ""
+        if try { body.find_from("class=\"result__snippet\"", pos)? } is .Ok(sn_pos) {
+            if sn_pos < next_a {
+                if try { body.find_from(">", sn_pos)? } is .Ok(sgt) {
+                    if try { body.find_from("</a>", sgt + 1u64)? } is .Ok(send) {
+                        snippet = strip_html_tags(body[sgt + 1u64..send].clone())
+                    }
+                }
+            }
+        }
+        let url = html_unescape(raw_href)
+        if url.starts_with("//") { url = "https:$url" }
+        // Skip DDG ad redirects
+        if url.contains("duckduckgo.com/y.js") { continue }
+        if make_result(title, url, snippet, "duckduckgo", rank, Category.General) is .Some(r) {
+            out.push(move r)
+            rank += 1u32
+        }
+    }
+    out
+}
+
+// ---------- DuckDuckGo Lite (POST https://lite.duckduckgo.com/lite/ — fast secondary web engine) ----------
+
+pub fn parse_ddg_lite(body: str) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let pos: u64 = 0u64
+    let rank: u32 = 1u32
+    while out.len() < 20u64 {
+        let link_tag = try { body.find_from("class='result-link'", pos)? } catch { _ => break }
+        // Walk back to `<a ` to extract href
+        let search_back = if link_tag > 400u64 { link_tag - 400u64 } else { 0u64 }
+        let href = match find_between(body, "href=\"", "\"", search_back) {
+            .Some((h, _)) => html_unescape(h)
+            .None => { pos = link_tag + 19u64; continue }
+        }
+        let gt = try { body.find_from(">", link_tag)? } catch { _ => break }
+        let a_end = try { body.find_from("</a>", gt + 1u64)? } catch { _ => break }
+        let title = strip_html_tags(body[gt + 1u64..a_end].clone())
+        pos = a_end + 4u64
+
+        let next_link = try { body.find_from("class='result-link'", pos)? } catch { _ => body.len() }
+        let snippet = ""
+        if try { body.find_from("class='result-snippet'", pos)? } is .Ok(sn_pos) {
+            if sn_pos < next_link {
+                if try { body.find_from(">", sn_pos)? } is .Ok(sgt) {
+                    if try { body.find_from("</td>", sgt + 1u64)? } is .Ok(send) {
+                        snippet = strip_html_tags(body[sgt + 1u64..send].clone())
+                    }
+                }
+            }
+        }
+        if href.starts_with("//") { href = "https:$href" }
+        if href.contains("duckduckgo.com/y.js") { continue }
+        if make_result(title, href, snippet, "ddg_lite", rank, Category.General) is .Some(r) {
+            out.push(move r)
+            rank += 1u32
+        }
+    }
+    out
+}
+
 // ---------- Bing Web RSS (ultra-fast 5 KB XML, direct clean URLs) ----------
 
 pub fn parse_bing_rss(body: str) -> Vec<SearchResult> {

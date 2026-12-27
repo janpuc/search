@@ -4,8 +4,10 @@ namespace search
 
 priv fn engine_weight(name: str) -> f64 {
     match name {
-        "brave" => 1.65
-        "bing" => 1.55
+        "brave" => 1.75
+        "duckduckgo" => 1.70
+        "ddg_lite" => 1.45
+        "bing" => 1.40
         "wikipedia" | "wikipedia_pl" => 1.05
         "github" => 0.95
         "stackoverflow" => 0.95
@@ -32,7 +34,7 @@ priv fn is_stopword(tok: str) -> bool {
     }
 }
 
-priv fn meaningful_tokens(query: str) -> Vec<str> {
+pub fn meaningful_tokens(query: str) -> Vec<str> {
     let raw = split_tokens(query)
     let out: Vec<str> = []
     for t in raw {
@@ -45,7 +47,7 @@ priv fn is_specialist_engine(eng: str) -> bool {
     eng == "mdn" || eng == "stackoverflow" || eng == "github" || eng == "hn" || eng == "archwiki" || eng == "crates"
 }
 
-priv fn count_token_hits(q_tokens: [str], title: str, domain: str, content: str) -> (u64, u64, u64, u64) {
+pub fn count_token_hits(q_tokens: [str], title: str, domain: str, content: str) -> (u64, u64, u64, u64) {
     let t_lo = lower_ascii(title)
     let d_lo = lower_ascii(domain)
     let c_lo = lower_ascii(content)
