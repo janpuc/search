@@ -152,7 +152,7 @@ pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
         provider: cfg.llm_provider.clone(),
         base_url: default_base.clone(),
         api_key: cfg.llm_api_key.clone(),
-        model: default_model,
+        model: default_model.clone(),
         temperature: 0.25,
         max_tokens: 1400u32,
         system_prompt: "",
