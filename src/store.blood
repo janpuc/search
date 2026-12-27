@@ -162,11 +162,31 @@ pub fn Store.open(cfg: BootConfig) -> Store needs { std.sys.Fs, std.sys.Stdio } 
                     }
                 }
             }
-            // Add any newly introduced built-in smart presets without clobbering user profiles
+            // Remove any stale built-in preset whose model duplicates `default` (prevents duplicate claude-sonnet-5-6 entries)
+            let default_model = ""
+            for lp in loaded_profiles {
+                if lp.id == "default" { default_model = lp.model.clone(); break }
+            }
+            let deduped: Vec<LlmProfile> = []
+            for lp in loaded_profiles {
+                let is_builtin_dup = lp.id != "default" && !default_model.is_empty() && lp.model == default_model
+                    && (lp.id == "claude-sonnet" || lp.id == "deepseek-pro" || lp.id == "gpt-sol" || lp.id == "deepseek-flash" || lp.id == "gemini-flash" || lp.id == "claude-haiku")
+                if is_builtin_dup {
+                    let _ = db.exec_params("DELETE FROM llm_profiles WHERE id = ?;", [bsqlite.OwnedVal.Text(std.bytes.of_str(lp.id))]) ?? 0i64
+                    continue
+                }
+                deduped.push(lp.clone())
+            }
+            loaded_profiles = move deduped
+
+            // Add any newly introduced built-in smart presets without clobbering user profiles or duplicating default model
             for def_p in defaults {
                 let exists = false
                 for lp in loaded_profiles {
-                    if lp.id == def_p.id { exists = true; break }
+                    if lp.id == def_p.id || (!default_model.is_empty() && def_p.id != "default" && def_p.model == default_model) {
+                        exists = true
+                        break
+                    }
                 }
                 if !exists {
                     let enc = std.json.encode(def_p)

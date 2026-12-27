@@ -222,6 +222,48 @@ pub fn parse_bing_images(body: str) -> Vec<SearchResult> {
 
 // ---------- Bing Videos ----------
 
+priv fn clean_video_aria_label(raw: str) -> (str, str) {
+    // Bing video aria-labels look like:
+    // "Cilium Explained from YouTube · Duration: 15 minutes 42 seconds · 14.8K views · uploaded on 11 months ago · uploaded by wiggitywhitney · Click to play."
+    let s = raw.trim()
+    let parts = s.split(" · ")
+    let title = (parts.get_cloned(0u64) ?? s).trim()
+    // Strip trailing " from YouTube" / " from Vimeo" etc.
+    for suf in [" from YouTube", " from Vimeo", " from Dailymotion", " from TikTok", " from Twitch"] {
+        if title.ends_with(suf) && title.len() > suf.len() + 2u64 {
+            title = title[0u64..title.len() - suf.len()].trim()
+            break
+        }
+    }
+    let meta_parts: Vec<str> = []
+    for i in 1u64..parts.len() {
+        let p = parts[i].trim()
+        let lo = lower_ascii(p)
+        if lo.starts_with("duration:") || lo.starts_with("click to") || p.is_empty() { continue }
+        if lo.starts_with("uploaded by ") && p.len() > 12u64 {
+            meta_parts.push(p[12u64..p.len()].trim())
+        } else if lo.starts_with("uploaded on ") && p.len() > 12u64 {
+            meta_parts.push(p[12u64..p.len()].trim())
+        } else {
+            meta_parts.push(p)
+        }
+    }
+    (title, std.text.join(meta_parts, " · "))
+}
+
+priv fn safe_str_window(s: str, start: u64, max_len: u64) -> str {
+    let bv = std.bytes.of_str(s)
+    let st = std.num.min(start, bv.len())
+    let en = std.num.min(st + max_len, bv.len())
+    while en > st {
+        if try { std.text.from_utf8_slice(bv.view_of()[st..en])? } is .Ok(res) {
+            return res
+        }
+        en -= 1u64
+    }
+    ""
+}
+
 pub fn parse_bing_videos(body: str) -> Vec<SearchResult> {
     let out: Vec<SearchResult> = []
     let pos: u64 = 0u64
@@ -238,16 +280,15 @@ pub fn parse_bing_videos(body: str) -> Vec<SearchResult> {
         let pgurl = try { cur.str_or("pgurl", "")? } catch { _ => "" }
         let vurl = if !murl.is_empty() { murl } else { pgurl }
         if vurl.is_empty() { continue }
-        // Grab nearby title & duration from surrounding 900 bytes after mmeta
-        let tail_end = std.num.min(body.len(), pos + 1200u64)
-        let tail = body[pos..tail_end].clone()
-        let title = match find_between(tail, "aria-label=\"", "\"", 0u64) {
+        let tail = safe_str_window(body, pos, 1200u64)
+        let raw_title = match find_between(tail, "aria-label=\"", "\"", 0u64) {
             .Some((v, _)) => html_unescape(v)
             .None => match find_between(tail, "title=\"", "\"", 0u64) {
                 .Some((v, _)) => html_unescape(v)
                 .None => extract_domain(vurl)
             }
         }
+        let (title, meta) = clean_video_aria_label(raw_title)
         let dur = match find_between(tail, "mc_bc_rc items\">", "<", 0u64) {
             .Some((v, _)) => v.trim()
             .None => ""
@@ -255,6 +296,7 @@ pub fn parse_bing_videos(body: str) -> Vec<SearchResult> {
         if make_result(title, vurl, "", "bing_videos", rank, Category.Videos) is .Some(r) {
             r.thumbnail_url = turl
             r.duration = dur
+            r.meta_badge = meta
             out.push(move r)
             rank += 1u32
         }
@@ -263,6 +305,36 @@ pub fn parse_bing_videos(body: str) -> Vec<SearchResult> {
 }
 
 // ---------- Bing News RSS & Google News RSS ----------
+
+priv fn month_num(m: str) -> u32 {
+    let lo = lower_ascii(m)
+    if lo == "jan" { 1u32 } else if lo == "feb" { 2u32 } else if lo == "mar" { 3u32 }
+    else if lo == "apr" { 4u32 } else if lo == "may" { 5u32 } else if lo == "jun" { 6u32 }
+    else if lo == "jul" { 7u32 } else if lo == "aug" { 8u32 } else if lo == "sep" { 9u32 }
+    else if lo == "oct" { 10u32 } else if lo == "nov" { 11u32 } else if lo == "dec" { 12u32 }
+    else { 0u32 }
+}
+
+/// Convert RFC-2822 `Sun, 27 Dec 2026 06:00:00 GMT` -> (`Dec 27, 2026`, `20261227`).
+pub fn format_rss_date(pub_date: str) -> (str, u32) {
+    // Expected tokens: ["Sun,", "27", "Dec", "2026", ...]
+    let parts = pub_date.trim().split(" ")
+    let cleaned: Vec<str> = []
+    for p in parts {
+        let t = p.trim()
+        if !t.is_empty() { cleaned.push(t) }
+    }
+    if cleaned.len() >= 4u64 {
+        let day = std.num.parse_u64(cleaned[1]) ?? 0u64
+        let mon = month_num(cleaned[2])
+        let yr = std.num.parse_u64(cleaned[3]) ?? 0u64
+        if day >= 1u64 && day <= 31u64 && mon >= 1u32 && yr >= 2000u64 && yr <= 2100u64 {
+            let sort_key = (yr.to_u32() * 10000u32) + (mon * 100u32) + day.to_u32()
+            return ("${cleaned[2]} ${day}, ${yr}", sort_key)
+        }
+    }
+    (truncate_utf8(pub_date, 24u64), 0u32)
+}
 
 pub fn parse_news_rss(body: str, engine: str) -> Vec<SearchResult> {
     let out: Vec<SearchResult> = []
@@ -288,9 +360,25 @@ pub fn parse_news_rss(body: str, engine: str) -> Vec<SearchResult> {
         if source.is_empty() {
             source = xml_tag_text(item, "News:Source")
         }
-        if make_result(title, link, desc, engine, rank, Category.News) is .Some(r) {
-            r.published_date = truncate_utf8(pub_date, 32u64)
-            r.author = source
+        // Extract publisher domain from `<source url="https://infoq.com">` for Google News RSS
+        let source_domain = ""
+        if find_between(item, "<source url=\"", "\"", 0u64) is .Some((surl, _)) {
+            source_domain = extract_domain(surl)
+        }
+        // Google News repeats the exact title as description; hide redundant echo
+        let clean_desc = if lower_ascii(desc).starts_with(lower_ascii(truncate_utf8(title, 36u64))) { "" } else { desc }
+        let (pretty_date, date_key) = format_rss_date(pub_date)
+        if make_result(title, link, clean_desc, engine, rank, Category.News) is .Some(r) {
+            r.published_date = pretty_date
+            r.author = source.clone()
+            if !source_domain.is_empty() {
+                r.domain = source_domain.clone()
+                r.display_url = if !source.is_empty() { "$source · $source_domain" } else { source_domain }
+            } else if !source.is_empty() && r.domain == "news.google.com" {
+                r.display_url = source
+            }
+            // Store date sort key in score so News sorts newest-first cleanly
+            r.score = date_key.to_f64()
             out.push(move r)
             rank += 1u32
         }
@@ -442,9 +530,9 @@ pub fn parse_stackoverflow(body: [u8]) -> Vec<SearchResult> {
             }
             let tag_str = std.text.join(tags, ", ")
             let check = if answered { "✓ " } else { "" }
-            let snippet = "${check}${answers} answers · score $score · tags: $tag_str"
+            let snippet = if !tag_str.is_empty() { "Tagged: $tag_str" } else { "" }
             if make_result(title, url, snippet, "stackoverflow", rank, Category.General) is .Some(r) {
-                r.meta_badge = "${check}▲ $score · $answers ans"
+                r.meta_badge = "${check}▲ $score · $answers answers"
                 out.push(move r)
                 rank += 1u32
             }
@@ -491,6 +579,8 @@ pub fn parse_hn(body: [u8]) -> Vec<SearchResult> {
             let url = if !oid.is_empty() { "https://news.ycombinator.com/item?id=$oid" } else { raw_url }
             let pts = item.u64_or("points", 0u64)?
             let cmts = item.u64_or("num_comments", 0u64)?
+            // Skip zero-engagement HN posts so Discussions stay high-signal
+            if cmts == 0u64 && pts < 25u64 { continue }
             let author = item.str_or("author", "")?
             let created = item.str_or("created_at", "")?
             let host_hint = if !raw_url.is_empty() { " (${extract_domain(raw_url)})" } else { "" }

@@ -10,6 +10,9 @@ priv const ICON_IMG: str = "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\
 priv const ICON_VID: str = "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polygon points=\"6 3 20 12 6 21 6 3\"/></svg>"
 priv const ICON_MAP: str = "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z\"/><circle cx=\"12\" cy=\"10\" r=\"3\"/></svg>"
 priv const ICON_NEWS: str = "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2\"/><path d=\"M18 14h-8M15 18h-5M10 6h8v4h-8V6Z\"/></svg>"
+priv const ICON_CHEV: str = "<svg class=\"dd-chev\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 9 6 6 6-6\"/></svg>"
+priv const ICON_THEME: str = "<svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\"/></svg>"
+priv const ICON_BRAND: str = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 64 64\" fill=\"none\"><circle cx=\"28\" cy=\"28\" r=\"16\" stroke=\"var(--accent)\" stroke-width=\"5.5\"/><path d=\"M40 40 L54 54\" stroke=\"var(--accent)\" stroke-width=\"6\" stroke-linecap=\"round\"/><circle cx=\"28\" cy=\"28\" r=\"4.5\" fill=\"var(--ctp-blue)\"/></svg>"
 
 priv fn push_doc_head(mut b: std.bytes.Bytes, title: str, theme: str, instance_name: str) {
     b.push_str("<!DOCTYPE html><html lang=\"en\" data-theme=\"")
@@ -22,21 +25,24 @@ priv fn push_doc_head(mut b: std.bytes.Bytes, title: str, theme: str, instance_n
     b.push_str("<link rel=\"search\" type=\"application/opensearchdescription+xml\" title=\"")
     push_html_escaped(mut b, instance_name)
     b.push_str("\" href=\"/opensearch.xml\">")
-    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css?v=0.2.4\" fetchpriority=\"high\">")
+    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css?v=0.3.0\" fetchpriority=\"high\">")
+    b.push_str("<script>try{var t=localStorage.getItem('search_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>")
     b.push_str("</head><body><div id=\"load-bar\" class=\"load-bar\"></div>")
 }
 
 priv fn push_modals(mut b: std.bytes.Bytes) {
-    // Domain Ranking Popover
+    // Domain Ranking Popover (with Kagi-style site search shortcut)
     b.push_str("<div id=\"shield-pop\" class=\"shield-pop\"><div id=\"shield-pop-dom\" class=\"shield-pop-dom\"></div><div class=\"shield-opts\">")
-    b.push_str("<button class=\"shield-opt\" data-act=\"pin\">Pin</button>")
+    b.push_str("<button class=\"shield-opt\" data-act=\"pin\">Pin to top</button>")
     b.push_str("<button class=\"shield-opt\" data-act=\"raise\">Raise</button>")
     b.push_str("<button class=\"shield-opt\" data-act=\"normal\">Normal</button>")
     b.push_str("<button class=\"shield-opt\" data-act=\"lower\">Lower</button>")
-    b.push_str("<button class=\"shield-opt danger\" data-act=\"block\">Block</button>")
+    b.push_str("<button class=\"shield-opt danger\" data-act=\"block\">Block domain</button>")
+    b.push_str("<div class=\"shield-sep\"></div>")
+    b.push_str("<button class=\"shield-opt\" data-act=\"site\">Search this site</button>")
     b.push_str("</div></div>")
 
-    // Settings Modal
+    // Settings Modal (sticky header + scrollable body + sticky footer)
     b.push_str("<div id=\"settings-modal\" class=\"modal-backdrop\"><div class=\"modal\">")
     b.push_str("<div class=\"modal-head\"><h2>Settings</h2><button id=\"close-settings\" class=\"icon-btn\" aria-label=\"Close\">$ICON_CLEAR</button></div>")
     b.push_str("<div class=\"modal-tabs\">")
@@ -55,7 +61,7 @@ priv fn push_modals(mut b: std.bytes.Bytes) {
     b.push_str("<option value=\"off\">Off</option>")
     b.push_str("</select></div>")
     b.push_str("<div class=\"field\"><label>Models</label><div id=\"llm-list\"></div><div id=\"llm-test-out\" class=\"cfg-sub\"></div></div>")
-    b.push_str("<form id=\"add-llm-form\" style=\"border-top:1px solid var(--ctp-surface0);padding-top:0.85rem;margin-top:0.85rem\">")
+    b.push_str("<form id=\"add-llm-form\" autocomplete=\"off\" style=\"border-top:1px solid var(--ctp-surface0);padding-top:0.85rem;margin-top:0.85rem\">")
     b.push_str("<div style=\"font-size:0.85rem;font-weight:600;margin-bottom:0.55rem\">Add model</div>")
     b.push_str("<div class=\"field-grid\">")
     b.push_str("<div class=\"field\"><label>Name</label><input id=\"new-llm-name\" placeholder=\"Display name\" required></div>")
@@ -63,30 +69,30 @@ priv fn push_modals(mut b: std.bytes.Bytes) {
     b.push_str("<div class=\"field\"><label>Base URL</label><input id=\"new-llm-url\" placeholder=\"https://api.example.com/v1\" required></div>")
     b.push_str("<div class=\"field\"><label>Model ID</label><input id=\"new-llm-model\" placeholder=\"model-id\" required></div>")
     b.push_str("</div>")
-    b.push_str("<div class=\"field\"><label>API key</label><input id=\"new-llm-key\" type=\"password\" placeholder=\"Optional for local models\"></div>")
+    b.push_str("<div class=\"field\"><label>API key</label><input id=\"new-llm-key\" type=\"password\" autocomplete=\"new-password\" placeholder=\"Optional for local models\"></div>")
     b.push_str("<button class=\"btn primary\" type=\"submit\">Add</button></form>")
-    b.push_str("<div class=\"field\" style=\"margin-top:0.9rem\"><label>System prompt</label><textarea id=\"cfg-sys-prompt\" rows=\"3\" placeholder=\"Default citation prompt\"></textarea></div>")
+    b.push_str("<div class=\"field\" style=\"margin-top:0.9rem\"><label>System prompt</label><textarea id=\"cfg-sys-prompt\" rows=\"3\" placeholder=\"Default synthesis prompt\"></textarea></div>")
     b.push_str("</div>")
 
     // Domains pane
     b.push_str("<div id=\"pane-shield\" class=\"mpane\" style=\"display:none\">")
-    b.push_str("<form id=\"add-rule-form\" style=\"display:flex;gap:0.45rem;margin-bottom:0.8rem\">")
-    b.push_str("<input id=\"new-rule-pat\" style=\"flex:1;background:var(--ctp-mantle);border:1px solid var(--ctp-surface1);border-radius:8px;padding:0.45rem 0.7rem\" placeholder=\"domain.com or */blog/*\">")
-    b.push_str("<select id=\"new-rule-act\" style=\"background:var(--ctp-mantle);border:1px solid var(--ctp-surface1);border-radius:8px;padding:0.45rem 0.6rem\"><option value=\"pin\">Pin</option><option value=\"raise\" selected>Raise</option><option value=\"lower\">Lower</option><option value=\"block\">Block</option></select>")
+    b.push_str("<form id=\"add-rule-form\" autocomplete=\"off\" style=\"display:flex;gap:0.45rem;margin-bottom:0.8rem\">")
+    b.push_str("<input id=\"new-rule-pat\" style=\"flex:1\" placeholder=\"domain.com or */blog/*\">")
+    b.push_str("<select id=\"new-rule-act\" style=\"width:auto\"><option value=\"pin\">Pin</option><option value=\"raise\" selected>Raise</option><option value=\"lower\">Lower</option><option value=\"block\">Block</option></select>")
     b.push_str("<button class=\"btn primary\" type=\"submit\">Add</button></form>")
     b.push_str("<div id=\"rules-list\"></div></div>")
 
     // Bangs pane
     b.push_str("<div id=\"pane-bangs\" class=\"mpane\" style=\"display:none\">")
-    b.push_str("<form id=\"add-bang-form\" class=\"field-grid\">")
+    b.push_str("<form id=\"add-bang-form\" autocomplete=\"off\" class=\"field-grid\">")
     b.push_str("<div class=\"field\"><label>Trigger</label><input id=\"new-bang-trig\" placeholder=\"argocd\"></div>")
     b.push_str("<div class=\"field\"><label>Name</label><input id=\"new-bang-name\" placeholder=\"ArgoCD\"></div>")
     b.push_str("<div class=\"field\" style=\"grid-column:1/-1\"><label>URL template</label><input id=\"new-bang-url\" placeholder=\"https://example.com/search?q={q}\"></div>")
     b.push_str("<div><button class=\"btn primary\" type=\"submit\">Add</button></div></form>")
     b.push_str("<div id=\"bangs-list\" style=\"margin-top:0.8rem\"></div></div>")
 
-    // General & Search Indexes pane
-    b.push_str("<div id=\"pane-general\" class=\"mpane\" style=\"display:none\">")
+    // General & Search Indexes pane (wrapped in <form> so password inputs trigger zero Chrome DOM warnings)
+    b.push_str("<form id=\"pane-general\" class=\"mpane\" autocomplete=\"off\" style=\"display:none\">")
     b.push_str("<div class=\"field-grid\">")
     b.push_str("<div class=\"field\"><label>Theme</label><select id=\"cfg-theme\"><option value=\"auto\">System</option><option value=\"light\">Light</option><option value=\"dark\">Dark</option></select></div>")
     b.push_str("<div class=\"field\"><label>Default language</label><select id=\"cfg-lang\"><option value=\"all\">All</option><option value=\"en\">English</option><option value=\"pl\">Polski</option></select></div>")
@@ -97,22 +103,33 @@ priv fn push_modals(mut b: std.bytes.Bytes) {
     b.push_str("<div class=\"field-grid\" style=\"margin-top:0.7rem\">")
     b.push_str("<div class=\"field\"><label>Reranker URL</label><input id=\"cfg-rerank-url\" placeholder=\"http://bge-reranker-v2-m3.ai.svc.cluster.local:8080/v1\"></div>")
     b.push_str("<div class=\"field\"><label>Reranker model</label><input id=\"cfg-rerank-model\" placeholder=\"bge-reranker-v2-m3\"></div>")
-    b.push_str("<div class=\"field\"><label>Serper API key (Google index)</label><input id=\"cfg-serper-key\" type=\"password\" placeholder=\"Optional\"></div>")
-    b.push_str("<div class=\"field\"><label>Brave Search API key</label><input id=\"cfg-brave-key\" type=\"password\" placeholder=\"Optional\"></div>")
-    b.push_str("</div></div>")
+    b.push_str("<div class=\"field\"><label>Serper API key (Google index)</label><input id=\"cfg-serper-key\" type=\"password\" autocomplete=\"new-password\" placeholder=\"Optional\"></div>")
+    b.push_str("<div class=\"field\"><label>Brave Search API key</label><input id=\"cfg-brave-key\" type=\"password\" autocomplete=\"new-password\" placeholder=\"Optional\"></div>")
+    b.push_str("</div></form>")
 
-    b.push_str("<div style=\"display:flex;justify-content:flex-end;margin-top:1rem;padding-top:0.8rem;border-top:1px solid var(--ctp-surface0)\"><button id=\"save-settings-btn\" class=\"btn primary\" type=\"button\">Save</button></div>")
-    b.push_str("</div></div></div>")
+    b.push_str("</div><div class=\"modal-foot\"><button id=\"save-settings-btn\" class=\"btn primary\" type=\"button\">Save</button></div></div></div>")
 
     // Engines Modal
-    b.push_str("<div id=\"stats-modal\" class=\"modal-backdrop\"><div class=\"modal\" style=\"max-width:560px\">")
+    b.push_str("<div id=\"stats-modal\" class=\"modal-backdrop\"><div class=\"modal\" style=\"max-width:540px\">")
     b.push_str("<div class=\"modal-head\"><h2>Engines</h2><button id=\"close-stats\" class=\"icon-btn\" aria-label=\"Close\">$ICON_CLEAR</button></div>")
     b.push_str("<div id=\"stats-body\" class=\"modal-body\"></div></div></div>")
+
+    // Keyboard Shortcuts Modal (on-demand via `?`)
+    b.push_str("<div id=\"keys-modal\" class=\"modal-backdrop\"><div class=\"modal\" style=\"max-width:420px\">")
+    b.push_str("<div class=\"modal-head\"><h2>Keyboard shortcuts</h2><button id=\"close-keys\" class=\"icon-btn\" aria-label=\"Close\">$ICON_CLEAR</button></div>")
+    b.push_str("<div class=\"modal-body\">")
+    b.push_str("<div class=\"cfg-row\"><span>Focus search bar</span><kbd>/</kbd></div>")
+    b.push_str("<div class=\"cfg-row\"><span>Next / previous result</span><span><kbd>j</kbd> <kbd>k</kbd></span></div>")
+    b.push_str("<div class=\"cfg-row\"><span>Open selected result</span><kbd>Enter</kbd></div>")
+    b.push_str("<div class=\"cfg-row\"><span>Ask AI Overview</span><kbd>a</kbd></div>")
+    b.push_str("<div class=\"cfg-row\"><span>Close popover or modal</span><kbd>Esc</kbd></div>")
+    b.push_str("<div class=\"cfg-row\"><span>Show shortcuts</span><kbd>?</kbd></div>")
+    b.push_str("</div></div></div>")
 
     // Lightbox
     b.push_str("<div id=\"lightbox\" class=\"lightbox\"><img id=\"lb-img\" alt=\"\"><div class=\"lightbox-bar\"><span id=\"lb-title\"></span><a id=\"lb-page\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Page</a><a id=\"lb-raw\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Image</a></div></div>")
 
-    b.push_str("<script src=\"/static/app.js?v=0.2.4\" defer></script></body></html>")
+    b.push_str("<script src=\"/static/app.js?v=0.3.0\" defer></script></body></html>")
 }
 
 /// Serene, uncluttered home page.
@@ -120,14 +137,16 @@ pub fn render_home_html(cfg: BootConfig, settings: AppSettings, lenses: [Lens]) 
     let b = std.bytes.Bytes.with_capacity(6144u64)
     push_doc_head(mut b, cfg.instance_name, settings.theme, cfg.instance_name)
     b.push_str("<div class=\"home-top-actions\">")
-    b.push_str("<button id=\"open-stats\" class=\"icon-btn\" title=\"Engines\">$ICON_ENGINES</button>")
-    b.push_str("<button id=\"open-settings\" class=\"icon-btn\" title=\"Settings\">$ICON_GEAR</button>")
+    b.push_str("<button id=\"toggle-theme\" class=\"icon-btn\" title=\"Switch theme\" aria-label=\"Switch theme\">$ICON_THEME</button>")
+    b.push_str("<button id=\"open-stats\" class=\"icon-btn\" title=\"Engines\" aria-label=\"Engines\">$ICON_ENGINES</button>")
+    b.push_str("<button id=\"open-settings\" class=\"icon-btn\" title=\"Settings\" aria-label=\"Settings\">$ICON_GEAR</button>")
     b.push_str("</div>")
     b.push_str("<main class=\"home-shell\">")
-    b.push_str("<img class=\"home-logo\" src=\"/logo.svg\" alt=\"")
+    b.push_str("<div class=\"home-brand\">$ICON_BRAND<span>")
     push_html_escaped(mut b, cfg.instance_name)
-    b.push_str("\">")
-    b.push_str("<form class=\"home-form\" action=\"/search\" method=\"get\" autocomplete=\"off\">")
+    b.push_str("</span></div>")
+    b.push_str("<form id=\"home-form\" class=\"home-form\" action=\"/search\" method=\"get\" autocomplete=\"off\">")
+    b.push_str("<input id=\"home-lens-input\" type=\"hidden\" name=\"lens\" value=\"\">")
     b.push_str("<div class=\"search-box\">")
     b.push_str("<input id=\"q\" name=\"q\" type=\"search\" placeholder=\"Search\" autofocus>")
     b.push_str("<button id=\"clear-q\" class=\"icon-btn clear-btn\" type=\"button\" aria-label=\"Clear\">$ICON_CLEAR</button>")
@@ -136,11 +155,11 @@ pub fn render_home_html(cfg: BootConfig, settings: AppSettings, lenses: [Lens]) 
 
     b.push_str("<div class=\"home-lenses\">")
     for l in lenses {
-        b.push_str("<a class=\"lens-chip\" href=\"/search?lens=")
+        b.push_str("<button class=\"lens-chip\" type=\"button\" data-home-lens=\"")
         push_html_escaped(mut b, l.id)
-        b.push_str("&amp;q=\">")
+        b.push_str("\">")
         push_html_escaped(mut b, l.name)
-        b.push_str("</a>")
+        b.push_str("</button>")
     }
     b.push_str("</div></main>")
     push_modals(mut b)
@@ -171,7 +190,7 @@ pub fn render_search_shell_html(
 
     // Header
     b.push_str("<header class=\"topbar\"><div class=\"topbar-inner\"><div class=\"topbar-row\">")
-    b.push_str("<a class=\"brand-mark\" href=\"/\" title=\"Home\"><img src=\"/favicon.svg\" alt=\"Search\"></a>")
+    b.push_str("<a class=\"brand-mark\" href=\"/\" title=\"Home\" aria-label=\"Home\">$ICON_BRAND</a>")
     b.push_str("<form id=\"search-form\" class=\"topbar-form\" action=\"/search\" method=\"get\" autocomplete=\"off\">")
     b.push_str("<div class=\"search-box\"><input id=\"q\" name=\"q\" type=\"search\" value=\"")
     push_html_escaped(mut b, q.clean)
@@ -180,8 +199,9 @@ pub fn render_search_shell_html(
     b.push_str("<button class=\"icon-btn accent\" type=\"submit\" aria-label=\"Search\">$ICON_SEARCH</button>")
     b.push_str("</div><ul id=\"ac-list\" class=\"ac-list\"></ul></form>")
     b.push_str("<div class=\"topbar-right\">")
-    b.push_str("<button id=\"open-stats\" class=\"icon-btn\" title=\"Engines\">$ICON_ENGINES</button>")
-    b.push_str("<button id=\"open-settings\" class=\"icon-btn\" title=\"Settings\">$ICON_GEAR</button>")
+    b.push_str("<button id=\"toggle-theme\" class=\"icon-btn\" title=\"Switch theme\" aria-label=\"Switch theme\">$ICON_THEME</button>")
+    b.push_str("<button id=\"open-stats\" class=\"icon-btn\" title=\"Engines\" aria-label=\"Engines\">$ICON_ENGINES</button>")
+    b.push_str("<button id=\"open-settings\" class=\"icon-btn\" title=\"Settings\" aria-label=\"Settings\">$ICON_GEAR</button>")
     b.push_str("</div></div>")
 
     // Category tabs
@@ -192,35 +212,72 @@ pub fn render_search_shell_html(
     push_tab_btn(mut b, q.category, Category.Map, ICON_MAP, "Maps", q.clean)
     push_tab_btn(mut b, q.category, Category.News, ICON_NEWS, "News", q.clean)
     let ai_disp = if q.category == Category.General && !q.clean.is_empty() { "inline-flex" } else { "none" }
-    b.push_str("<button id=\"ai-trigger\" class=\"ai-trigger-btn\" type=\"button\" style=\"display:$ai_disp\">AI Overview</button>")
+    b.push_str("<button id=\"ai-trigger\" class=\"ai-trigger-btn\" type=\"button\" style=\"display:$ai_disp\">Ask AI</button>")
     b.push_str("</nav></div></header>")
 
-    // Filter bar
-    b.push_str("<div class=\"filters-bar\">")
-    b.push_str("<select id=\"f-lens\" class=\"filter-select\" aria-label=\"Lens\"><option value=\"\">All Web</option>")
+    // Filter bar with sleek custom dropdowns (exact intrinsic width, zero OS select gaps)
+    let cur_lens_label = "All Web"
     for l in lenses {
-        let sel = if q.lens == l.id { " selected" } else { "" }
-        b.push_str("<option value=\"")
+        if l.id == q.lens { cur_lens_label = l.name.clone(); break }
+    }
+    let cur_lang_label = if q.lang == "en" { "English" } else if q.lang == "pl" { "Polski" } else { "Any language" }
+    let cur_time_label = match q.time_range {
+        TimeRange.Day => "Past 24 hours"
+        TimeRange.Week => "Past week"
+        TimeRange.Month => "Past month"
+        TimeRange.Year => "Past year"
+        TimeRange.Any => "Any time"
+    }
+
+    b.push_str("<div id=\"filters-bar\" class=\"filters-bar\">")
+
+    // Lens dropdown (Web only)
+    b.push_str("<div class=\"dd\" id=\"dd-lens\" data-key=\"lens\" data-value=\"")
+    push_html_escaped(mut b, q.lens)
+    b.push_str("\"><button class=\"dd-btn")
+    if !q.lens.is_empty() { b.push_str(" filtered") }
+    b.push_str("\" type=\"button\" aria-haspopup=\"listbox\" aria-expanded=\"false\"><span class=\"dd-label\">")
+    push_html_escaped(mut b, cur_lens_label)
+    b.push_str("</span>$ICON_CHEV</button><div class=\"dd-menu\" role=\"listbox\">")
+    b.push_str("<button class=\"dd-opt")
+    if q.lens.is_empty() { b.push_str(" active") }
+    b.push_str("\" type=\"button\" role=\"option\" data-val=\"\">All Web</button>")
+    for l in lenses {
+        b.push_str("<button class=\"dd-opt")
+        if q.lens == l.id { b.push_str(" active") }
+        b.push_str("\" type=\"button\" role=\"option\" data-val=\"")
         push_html_escaped(mut b, l.id)
-        b.push_str("\"$sel>")
+        b.push_str("\">")
         push_html_escaped(mut b, l.name)
-        b.push_str("</option>")
+        b.push_str("</button>")
     }
-    b.push_str("</select>")
+    b.push_str("</div></div>")
 
-    b.push_str("<select id=\"f-lang\" class=\"filter-select\" aria-label=\"Language\">")
+    // Language dropdown
+    b.push_str("<div class=\"dd\" id=\"dd-lang\" data-key=\"lang\" data-value=\"")
+    push_html_escaped(mut b, q.lang)
+    b.push_str("\"><button class=\"dd-btn")
+    if q.lang != "all" { b.push_str(" filtered") }
+    b.push_str("\" type=\"button\" aria-haspopup=\"listbox\" aria-expanded=\"false\"><span class=\"dd-label\">$cur_lang_label</span>$ICON_CHEV</button><div class=\"dd-menu\" role=\"listbox\">")
     for pair in [("all", "Any language"), ("en", "English"), ("pl", "Polski")] {
-        let sel = if q.lang == pair.0 { " selected" } else { "" }
-        b.push_str("<option value=\"${pair.0}\"$sel>${pair.1}</option>")
+        let act = if q.lang == pair.0 { " active" } else { "" }
+        b.push_str("<button class=\"dd-opt$act\" type=\"button\" role=\"option\" data-val=\"${pair.0}\">${pair.1}</button>")
     }
-    b.push_str("</select>")
+    b.push_str("</div></div>")
 
-    b.push_str("<select id=\"f-time\" class=\"filter-select\" aria-label=\"Time\">")
+    // Time dropdown
+    b.push_str("<div class=\"dd\" id=\"dd-time\" data-key=\"time\" data-value=\"${q.time_range.as_str()}\"><button class=\"dd-btn")
+    if q.time_range != TimeRange.Any { b.push_str(" filtered") }
+    b.push_str("\" type=\"button\" aria-haspopup=\"listbox\" aria-expanded=\"false\"><span class=\"dd-label\">$cur_time_label</span>$ICON_CHEV</button><div class=\"dd-menu\" role=\"listbox\">")
     for pair in [("", "Any time"), ("day", "Past 24 hours"), ("week", "Past week"), ("month", "Past month"), ("year", "Past year")] {
-        let sel = if q.time_range.as_str() == pair.0 { " selected" } else { "" }
-        b.push_str("<option value=\"${pair.0}\"$sel>${pair.1}</option>")
+        let act = if q.time_range.as_str() == pair.0 { " active" } else { "" }
+        b.push_str("<button class=\"dd-opt$act\" type=\"button\" role=\"option\" data-val=\"${pair.0}\">${pair.1}</button>")
     }
-    b.push_str("</select>")
+    b.push_str("</div></div>")
+
+    // Kagi-style Verbatim toggle + Reset filters
+    b.push_str("<button id=\"btn-verbatim\" class=\"filter-pill\" type=\"button\" title=\"Exact phrase search\">Verbatim</button>")
+    b.push_str("<button id=\"btn-reset-filters\" class=\"filter-reset\" type=\"button\" style=\"display:none\">Reset</button>")
     b.push_str("<span id=\"filter-count\" class=\"filter-count\"></span></div>")
 
     let wide = q.category == Category.Images || q.category == Category.Videos || q.category == Category.Map
@@ -255,21 +312,34 @@ pub fn render_search_shell_html(
     }
     b.push_str("</div>")
 
-    // AI Overview slot
+    // AI Overview slot with unified-height custom model dropdown + collapsible fade for long answers
+    let active_llm_name = "Model"
+    for p in llm_profiles {
+        if p.id == settings.active_llm_id { active_llm_name = p.name.clone(); break }
+    }
     b.push_str("<section id=\"ai-root\" class=\"ai-section\" style=\"display:none\" data-sid=\"\" data-query=\"")
     push_html_escaped(mut b, q.clean)
     b.push_str("\"><div class=\"ai-head\"><span class=\"ai-title\">AI Overview</span><div class=\"ai-actions\">")
-    b.push_str("<select id=\"ai-model-pick\" class=\"ai-model-pick\" aria-label=\"Model\">")
+    b.push_str("<div class=\"dd dd-compact\" id=\"dd-ai-model\" data-value=\"")
+    push_html_escaped(mut b, settings.active_llm_id)
+    b.push_str("\"><button class=\"dd-btn ai-ctrl\" type=\"button\" aria-haspopup=\"listbox\" aria-expanded=\"false\"><span class=\"dd-label\">")
+    push_html_escaped(mut b, active_llm_name)
+    b.push_str("</span>$ICON_CHEV</button><div class=\"dd-menu dd-menu-right\" role=\"listbox\">")
     for p in llm_profiles {
-        let sel = if p.id == settings.active_llm_id { " selected" } else { "" }
-        b.push_str("<option value=\"")
+        let act = if p.id == settings.active_llm_id { " active" } else { "" }
+        b.push_str("<button class=\"dd-opt$act\" type=\"button\" role=\"option\" data-val=\"")
         push_html_escaped(mut b, p.id)
-        b.push_str("\"$sel>")
+        b.push_str("\">")
         push_html_escaped(mut b, p.name)
-        b.push_str("</option>")
+        b.push_str("</button>")
     }
-    b.push_str("</select><button id=\"ai-regen\" class=\"ai-btn-sm\" type=\"button\">Retry</button><button id=\"ai-copy\" class=\"ai-btn-sm\" type=\"button\">Copy</button></div></div>")
-    b.push_str("<div id=\"ai-body\" class=\"ai-body\"></div><div id=\"ai-sources\" class=\"ai-sources\"></div>")
+    b.push_str("</div></div>")
+    b.push_str("<button id=\"ai-regen\" class=\"ai-ctrl\" type=\"button\">Retry</button>")
+    b.push_str("<button id=\"ai-copy\" class=\"ai-ctrl\" type=\"button\">Copy</button>")
+    b.push_str("</div></div>")
+    b.push_str("<div id=\"ai-body-wrap\" class=\"ai-body-wrap\"><div id=\"ai-body\" class=\"ai-body\"></div></div>")
+    b.push_str("<button id=\"ai-expand\" class=\"ai-expand-btn\" type=\"button\" style=\"display:none\">Show more</button>")
+    b.push_str("<div id=\"ai-sources\" class=\"ai-sources\"></div>")
     b.push_str("<form id=\"ai-followup-form\" class=\"ai-followup\"><input id=\"ai-followup-input\" type=\"text\" placeholder=\"Ask a follow-up\"><button type=\"submit\">Ask</button></form></section>")
 
     // Results slot: pre-populate skeletons on cold search so frame 1 looks alive and zero-shift!

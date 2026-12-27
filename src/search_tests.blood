@@ -356,4 +356,8 @@ test "v0.2.1 masked LLM API key preservation, self-healing, page prose, and tele
     assert prom.contains("search_request_duration_ms_bucket{le=\"50\"} 1")
     assert prom.contains("search_ai_ttft_ms_sum 310")
     assert prom.contains("search_ai_pages_read_total 3")
+
+    let (pretty_d, sort_k) = format_rss_date("Sun, 27 Dec 2026 06:00:00 GMT")
+    assert pretty_d == "Dec 27, 2026"
+    assert sort_k == 20261227u32
 }

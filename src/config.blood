@@ -157,17 +157,19 @@ pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
         max_tokens: 1400u32,
         system_prompt: "",
     })
-    profiles.push(LlmProfile {
-        id: "claude-sonnet",
-        name: "claude-sonnet-5-6",
-        provider: "openai",
-        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
-        api_key: cfg.llm_api_key.clone(),
-        model: "anthropic/claude-sonnet-5-6",
-        temperature: 0.25,
-        max_tokens: 1400u32,
-        system_prompt: "",
-    })
+    if default_model != "anthropic/claude-sonnet-5-6" {
+        profiles.push(LlmProfile {
+            id: "claude-sonnet",
+            name: "claude-sonnet-5-6",
+            provider: "openai",
+            base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+            api_key: cfg.llm_api_key.clone(),
+            model: "anthropic/claude-sonnet-5-6",
+            temperature: 0.25,
+            max_tokens: 1400u32,
+            system_prompt: "",
+        })
+    }
     profiles.push(LlmProfile {
         id: "deepseek-pro",
         name: "deepseek-v4-pro",

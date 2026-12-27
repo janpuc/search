@@ -224,16 +224,36 @@ pub fn run_search(
     // 5. Parallel upstream engine fan-out
     let batch = execute_engines(q, active_lens, settings, state.cfg.engine_timeout_ms, state.stats, now_s)
 
-    // 6. Fuse, deduplicate, apply Kagi Shield rules & Lenses
+    // 6. Fuse, deduplicate, apply domain rules & Lenses
     let ranked = if q.category == Category.Images || q.category == Category.Videos || q.category == Category.Map {
-        // Preserve visual/geo order while still filtering blocked domains
+        // Preserve visual/geo order while filtering blocked domains and deduplicating duplicate tiles
         let filtered: Vec<SearchResult> = []
+        let seen_vis = Map.new<str, bool>()
         for r in move batch.results {
-            if match_domain_action(r.domain, r.url, rules.view_of()) != DomainAction.Block {
-                filtered.push(move r)
-            }
+            if match_domain_action(r.domain, r.url, rules.view_of()) == DomainAction.Block { continue }
+            let vk = if !r.img_url.is_empty() { canonical_url(r.img_url) } else { canonical_url(r.url) }
+            if !vk.is_empty() && seen_vis.lookup(vk).is_some() { continue }
+            if !vk.is_empty() { seen_vis.insert(move vk, true) }
+            filtered.push(move r)
         }
         filtered
+    } else if q.category == Category.News {
+        // Deduplicate news by canonical URL + normalized title, filter blocked domains, and sort newest-first
+        let news_list: Vec<SearchResult> = []
+        let seen_url = Map.new<str, bool>()
+        let seen_title = Map.new<str, bool>()
+        for r in move batch.results {
+            if match_domain_action(r.domain, r.url, rules.view_of()) == DomainAction.Block { continue }
+            let uk = canonical_url(r.url)
+            let tk = norm_title_key(r.title)
+            if seen_url.lookup(uk).is_some() { continue }
+            if !tk.is_empty() && seen_title.lookup(tk).is_some() { continue }
+            seen_url.insert(move uk, true)
+            if !tk.is_empty() { seen_title.insert(move tk, true) }
+            news_list.push(move r)
+        }
+        sort_results_desc(mut news_list)
+        news_list
     } else {
         fuse_and_rank(q.clean, batch.results, rules.view_of(), active_lens)
     }
