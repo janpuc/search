@@ -192,6 +192,7 @@ pub struct SearchResponse {
     pub lens: str
     pub page: u32
     pub results: Vec<SearchResult>
+    pub discussions: Vec<SearchResult> = []
     pub answers: Vec<InstantAnswer>
     pub infobox: Option<Infobox>
     pub suggestions: Vec<str>
@@ -258,9 +259,10 @@ pub struct AppSettings {
     pub default_lang: str = "all"
     pub results_new_tab: bool = true
     pub theme: str = "auto"
-    pub show_engine_badges: bool = true
+    pub show_engine_badges: bool = false
     pub infinite_scroll: bool = true
     pub brave_api_key: str = ""
+    pub serper_api_key: str = ""
     pub custom_system_prompt: str = ""
 }
 
@@ -273,9 +275,9 @@ pub struct BootConfig {
     pub secret: str = "change-me-in-production"
     pub workers: u64 = 16u64
     pub ai_workers: u64 = 4u64
-    pub engine_timeout_ms: u64 = 2200u64
-    pub cache_ttl_s: i64 = 300i64
-    pub cache_max_entries: u64 = 512u64
+    pub engine_timeout_ms: u64 = 1800u64
+    pub cache_ttl_s: i64 = 900i64
+    pub cache_max_entries: u64 = 1024u64
     pub llm_base_url: str = ""
     pub llm_api_key: str = ""
     pub llm_model: str = ""
@@ -285,5 +287,6 @@ pub struct BootConfig {
     pub reranker_model: str = "bge-reranker-v2-m3"
     pub reranker_enabled: bool = false
     pub brave_api_key: str = ""
+    pub serper_api_key: str = ""
     pub instance_name: str = "Search"
 }

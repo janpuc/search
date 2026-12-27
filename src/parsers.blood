@@ -488,12 +488,13 @@ pub fn parse_hn(body: [u8]) -> Vec<SearchResult> {
             if title.is_empty() { continue }
             let oid = item.str_or("objectID", "")?
             let raw_url = item.str_or("url", "")?
-            let url = if raw_url.is_empty() { "https://news.ycombinator.com/item?id=$oid" } else { raw_url }
+            let url = if !oid.is_empty() { "https://news.ycombinator.com/item?id=$oid" } else { raw_url }
             let pts = item.u64_or("points", 0u64)?
             let cmts = item.u64_or("num_comments", 0u64)?
             let author = item.str_or("author", "")?
             let created = item.str_or("created_at", "")?
-            let snippet = "Hacker News discussion ($pts points, $cmts comments) by $author. Thread: news.ycombinator.com/item?id=$oid"
+            let host_hint = if !raw_url.is_empty() { " (${extract_domain(raw_url)})" } else { "" }
+            let snippet = "$pts points, $cmts comments by $author$host_hint on Hacker News"
             if make_result(title, url, snippet, "hn", rank, Category.General) is .Some(r) {
                 r.meta_badge = "▲ $pts · $cmts comments"
                 if created.len() >= 10u64 { r.published_date = created[0u64..10u64].clone() }
@@ -580,6 +581,57 @@ pub fn parse_nominatim(body: [u8]) -> Vec<SearchResult> {
                 r.address = display
                 r.opening_hours = opening_hours
                 r.meta_badge = kind
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- Serper.dev Google Search API (Optional BYOK) ----------
+
+pub fn parse_serper_api(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let arr = cur.field("organic")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let title = item.str_or("title", "")?
+            let url = item.str_or("link", "")?
+            let desc = item.str_or("snippet", "")?
+            let dt = item.str_or("date", "")?
+            if make_result(title, url, desc, "google", rank, Category.General) is .Some(r) {
+                r.published_date = dt
+                out.push(move r)
+                rank += 1u32
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+// ---------- OpenAlex Academic Papers API ----------
+
+pub fn parse_openalex(body: [u8]) -> Vec<SearchResult> {
+    let out: Vec<SearchResult> = []
+    let _ = try {
+        let cur = std.json.Cursor.new(body)
+        let arr = cur.field("results")?
+        let rank: u32 = 1u32
+        while arr.next_elem()? is .Some(item) {
+            let title = item.str_or("display_name", "")?
+            let doi = item.str_or("doi", "")?
+            let oa_id = item.str_or("id", "")?
+            let url = if !doi.is_empty() { doi } else { oa_id }
+            let year = item.u64_or("publication_year", 0u64)?
+            let cites = item.u64_or("cited_by_count", 0u64)?
+            if title.is_empty() || url.is_empty() { continue }
+            let desc = "Academic publication (${year}), cited ${cites} times."
+            if make_result(title, url, desc, "openalex", rank, Category.General) is .Some(r) {
+                if year > 0u64 { r.published_date = "$year" }
+                r.meta_badge = "$cites citations"
                 out.push(move r)
                 rank += 1u32
             }

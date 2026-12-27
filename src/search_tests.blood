@@ -238,3 +238,75 @@ test "SQLite store persists rules, settings, bangs, and custom LLM profiles" {
         assert st2.custom_bangs.len() == 1u64
     }
 }
+
+test "v0.2.0 query core extraction, brand dedup, official boost, and SEO farm demotion" {
+    // Core entity extraction strips conversational framing
+    assert extract_core_query("what is cilium ebpf") == "cilium ebpf"
+    assert extract_core_query("how to configure envoy gateway") == "configure envoy gateway"
+    assert extract_core_query("co to jest kubernetes") == "kubernetes"
+    assert extract_core_query("cilium ebpf") == "cilium ebpf"
+
+    // Cross-TLD brand extraction collapses tripadvisor.com / .pl / .co.uk
+    assert domain_brand("www.tripadvisor.com") == "tripadvisor"
+    assert domain_brand("tripadvisor.pl") == "tripadvisor"
+    assert domain_brand("en.tripadvisor.co.uk") == "tripadvisor"
+    assert domain_brand("docs.cilium.io") == "cilium"
+
+    // Cross-TLD brand dedup + listicle demotion
+    let raw: Vec<SearchResult> = [
+        SearchResult { title: "The 10 Best Restaurants in Krakow", url: "https://tripadvisor.com/krakow", canonical_url: "tripadvisor.com/krakow", domain: "tripadvisor.com", content: "Top 10 restaurants in Krakow Kazimierz", engines: ["duckduckgo"], rank_in_engine: 1u32 },
+        SearchResult { title: "The 10 Best Restaurants in Krakow", url: "https://tripadvisor.pl/krakow", canonical_url: "tripadvisor.pl/krakow", domain: "tripadvisor.pl", content: "Najlepsze restauracje Krakow Kazimierz", engines: ["duckduckgo"], rank_in_engine: 2u32 },
+        SearchResult { title: "Best Restaurants in Krakow Kazimierz - Local Guide", url: "https://krakowfood.pl/kazimierz", canonical_url: "krakowfood.pl/kazimierz", domain: "krakowfood.pl", content: "Independent vegetarian restaurants in Krakow Kazimierz", engines: ["duckduckgo"], rank_in_engine: 2u32 },
+    ]
+    let deduped = fuse_and_rank("restaurants krakow kazimierz", raw, [], .None)
+    assert deduped.len() == 2u64
+    assert deduped[0].domain == "krakowfood.pl"
+
+    // Official domain beats SEO farm (Medium / Dev.to)
+    let tech: Vec<SearchResult> = [
+        SearchResult { title: "Top 10 Cilium Tips", url: "https://medium.com/p/cilium-tips", canonical_url: "medium.com/p/cilium-tips", domain: "medium.com", content: "Cilium eBPF tips on Medium", engines: ["duckduckgo"], rank_in_engine: 1u32 },
+        SearchResult { title: "Cilium - Cloud Native eBPF Networking", url: "https://cilium.io/", canonical_url: "cilium.io/", domain: "cilium.io", content: "eBPF-based networking, observability, and security", engines: ["duckduckgo"], rank_in_engine: 3u32 },
+    ]
+    let tech_ranked = fuse_and_rank("what is cilium ebpf", tech, [], .None)
+    assert tech_ranked.len() == 2u64
+    assert tech_ranked[0].domain == "cilium.io"
+}
+
+test "v0.2.0 Serper, OpenAlex parsers and rich API JSON renderer" {
+    let serper = r##"{"organic":[{"title":"Cilium Official","link":"https://cilium.io/","snippet":"eBPF networking","date":"2026-01-01"}]}"##
+    let sr = parse_serper_api(std.bytes.of_str(serper).view_of())
+    assert sr.len() == 1u64
+    assert sr[0].domain == "cilium.io"
+    assert sr[0].engines[0] == "google"
+
+    let oa = r##"{"results":[{"display_name":"eBPF Packet Processing","doi":"https://doi.org/10.1145/12345","publication_year":2025,"cited_by_count":42}]}"##
+    let oar = parse_openalex(std.bytes.of_str(oa).view_of())
+    assert oar.len() == 1u64
+    assert oar[0].title == "eBPF Packet Processing"
+    assert oar[0].meta_badge.contains("42 citations")
+
+    let resp = SearchResponse {
+        sid: "abc123",
+        query: "cilium ebpf",
+        category: Category.General,
+        lang: "all",
+        time_range: TimeRange.Any,
+        lens: "",
+        page: 1u32,
+        results: sr,
+        discussions: [SearchResult { title: "r/kubernetes: Cilium vs Calico", url: "https://www.reddit.com/r/kubernetes/comments/1", domain: "reddit.com", content: "Great discussion" }],
+        answers: [],
+        infobox: .None,
+        suggestions: [],
+        timings: [],
+        total_ms: 142u64,
+        from_cache: false,
+        reranked: false,
+        auto_ai: false,
+    }
+    let cfg = BootConfig {}
+    let js = render_rich_api_json(cfg, resp)
+    assert js.contains("\"sid\":\"abc123\"")
+    assert js.contains("\"discussions\":[")
+    assert js.contains("reddit.com")
+}

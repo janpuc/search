@@ -31,6 +31,7 @@ pub fn load_boot_config(args: [str]) -> BootConfig needs { std.sys.Env } {
         cfg.reranker_enabled = v == "true" || v == "1" || v == "yes"
     }
     if std.sys.Env.var("SEARCH_BRAVE_API_KEY") is .Some(v) { cfg.brave_api_key = v }
+    if std.sys.Env.var("SEARCH_SERPER_API_KEY") is .Some(v) { cfg.serper_api_key = v }
     if std.sys.Env.var("SEARCH_INSTANCE_NAME") is .Some(v) { if !v.is_empty() { cfg.instance_name = v } }
 
     // CLI flag overrides
@@ -140,9 +141,13 @@ pub fn default_lenses() -> Vec<Lens> {
 pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
     let profiles: Vec<LlmProfile> = []
     if !cfg.llm_base_url.is_empty() && !cfg.llm_model.is_empty() {
+        let short = match try { cfg.llm_model.find("/")? } {
+            .Ok(sl) => cfg.llm_model[sl + 1u64..cfg.llm_model.len()].clone()
+            .Err(_) => cfg.llm_model.clone()
+        }
         profiles.push(LlmProfile {
             id: "default",
-            name: "Configured LLM (${cfg.llm_model})",
+            name: short,
             provider: cfg.llm_provider.clone(),
             base_url: cfg.llm_base_url.clone(),
             api_key: cfg.llm_api_key.clone(),
@@ -154,7 +159,7 @@ pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
     } else {
         profiles.push(LlmProfile {
             id: "default",
-            name: "Agentgateway Fast (DeepSeek Flash)",
+            name: "deepseek-v4.1-flash",
             provider: "openai",
             base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
             api_key: cfg.llm_api_key.clone(),
@@ -166,7 +171,7 @@ pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
     }
     profiles.push(LlmProfile {
         id: "local-qwen",
-        name: "Local GPU (llama.blood Qwen3 1.7B)",
+        name: "qwen3-1.7b (local)",
         provider: "openai",
         base_url: "http://qwen3-1-7b.ai.svc.cluster.local:8080/v1",
         api_key: "",
@@ -177,7 +182,7 @@ pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
     })
     profiles.push(LlmProfile {
         id: "gemini-flash",
-        name: "Agentgateway Gemini Flash Lite",
+        name: "gemini-3.5-flash-lite",
         provider: "openai",
         base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
         api_key: cfg.llm_api_key.clone(),
@@ -188,7 +193,7 @@ pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
     })
     profiles.push(LlmProfile {
         id: "claude-haiku",
-        name: "Agentgateway Claude Haiku",
+        name: "claude-haiku-5-5",
         provider: "openai",
         base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
         api_key: cfg.llm_api_key.clone(),
@@ -210,9 +215,10 @@ pub fn default_settings(cfg: BootConfig) -> AppSettings {
         default_lang: "all",
         results_new_tab: true,
         theme: "auto",
-        show_engine_badges: true,
+        show_engine_badges: false,
         infinite_scroll: true,
         brave_api_key: cfg.brave_api_key.clone(),
+        serper_api_key: cfg.serper_api_key.clone(),
         custom_system_prompt: "",
     }
 }

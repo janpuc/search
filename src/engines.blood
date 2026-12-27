@@ -1,4 +1,4 @@
-/// Parallel upstream metasearch orchestrator & autocomplete fetcher.
+/// Parallel multi-angle metasearch orchestrator & autocomplete fetcher.
 namespace search
 
 pub const BROWSER_UA: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -13,9 +13,9 @@ priv struct DispatchSlot {
 priv fn build_get(url: str, ua: str, accept_lang: str, timeout_ms: u64, max_bytes: u64) -> http.ClientRequest {
     let r = http.ClientRequest.get(url)
         .with_timeout(http.ClientTimeout {
-            connect_ms: std.num.min(timeout_ms, 1800u64),
+            connect_ms: std.num.min(timeout_ms, 1500u64),
             headers_ms: timeout_ms,
-            total_ms: timeout_ms + 800u64,
+            total_ms: timeout_ms + 700u64,
             idle_ms: timeout_ms,
         })
         .with_max_response_bytes(max_bytes)
@@ -29,9 +29,9 @@ priv fn build_form_post(url: str, form_body: str, referer: str, accept_lang: str
     let r = http.ClientRequest.post(url)
         .with_text_body(form_body)
         .with_timeout(http.ClientTimeout {
-            connect_ms: std.num.min(timeout_ms, 1800u64),
+            connect_ms: std.num.min(timeout_ms, 1500u64),
             headers_ms: timeout_ms,
-            total_ms: timeout_ms + 800u64,
+            total_ms: timeout_ms + 700u64,
             idle_ms: timeout_ms,
         })
         .with_max_response_bytes(max_bytes)
@@ -43,46 +43,38 @@ priv fn build_form_post(url: str, form_body: str, referer: str, accept_lang: str
     r5
 }
 
-priv fn ddg_region_param(lang: str) -> str {
-    if lang == "pl" { "pl-pl" }
-    else if lang == "en" || lang == "en-US" { "us-en" }
-    else { "" }
-}
-
-priv fn ddg_time_param(t: TimeRange) -> str {
-    match t {
-        TimeRange.Day => "&df=d"
-        TimeRange.Week => "&df=w"
-        TimeRange.Month => "&df=m"
-        TimeRange.Year => "&df=y"
-        TimeRange.Any => ""
-    }
-}
-
-/// Anti-poisoning check: reject engine batches where fewer than 25% of results match any meaningful query token.
-pub fn is_batch_relevant(query: str, results: [SearchResult]) -> bool {
-    if results.len == 0u64 { return false }
-    let toks = meaningful_tokens(query)
-    if toks.len() == 0u64 { return true }
-    let matched: u64 = 0u64
-    for i in 0u64..results.len {
-        let (_, _, _, hits) = count_token_hits(toks.view_of(), results[i].title, results[i].domain, results[i].content)
-        if hits > 0u64 { matched += 1u64 }
-    }
-    matched * 4u64 >= results.len
-}
-
 priv fn has_polish_chars(s: str) -> bool {
     let lo = lower_ascii(s)
-    for w in ["jak ", "gdzie ", "kiedy ", "dlaczego ", "krakow", "kraków", "polsk", "warszaw", "cena ", "pogoda "] {
+    for w in [
+        "jak ", "gdzie ", "kiedy ", "dlaczego ", "co to ", "najlepsz", "krakow",
+        "kraków", "polsk", "warszaw", "wroclaw", "gdansk", "cena ", "pogoda ",
+        "restauracj", "opinie", "sklep", "bilety", "rozklad",
+    ] {
         if lo.contains(w) { return true }
     }
-    // Check UTF-8 Polish diacritics (ą ć ę ł ń ó ś ź ż -> lead bytes 0xC3..0xC5)
     let bs: [u8] = s
     for i in 0u64..bs.len {
         if bs[i] == 0xC4u8 || bs[i] == 0xC5u8 { return true }
     }
     false
+}
+
+/// Strip conversational question framing (`what is `, `how to `, `co to jest `) to expose the core entity query.
+pub fn extract_core_query(q: str) -> str {
+    let s = q.trim()
+    while s.ends_with("?") && s.len() > 1u64 { s = s[0u64..s.len() - 1u64].trim() }
+    let lo = lower_ascii(s)
+    for pref in [
+        "what is the ", "what is a ", "what is ", "what are ",
+        "how does ", "how do i ", "how to ", "why does ", "why is ",
+        "explain ", "define ", "difference between ",
+        "co to jest ", "co to są ", "co to sa ", "czym jest ", "jak zrobić ", "jak zrobic ", "jak działa ", "jak dziala ",
+    ] {
+        if lo.starts_with(pref) && s.len() > pref.len() + 2u64 {
+            return s[pref.len()..s.len()].trim()
+        }
+    }
+    s
 }
 
 priv fn is_webdev_query(q: str) -> bool {
@@ -101,7 +93,7 @@ priv fn is_dev_query(q: str) -> bool {
     let lo = lower_ascii(q)
     for kw in [
         "error", "exception", "bug", "fix", "install", "config", "docker", "k8s", "kubernetes",
-        "helm", "flux", "talos", "cilium", "envoy", "linux", "arch", "systemd", "bash", "fish",
+        "helm", "flux", "talos", "cilium", "ebpf", "envoy", "linux", "arch", "systemd", "bash", "fish",
         "git", "rust", "golang", "python", "typescript", "javascript", "css", "html", "sql",
         "sqlite", "postgres", "redis", "http", "tls", "api", "json", "yaml", "toml", "cli",
         "github", "crate", "npm", "cargo", "llvm", "vulkan", "gpu", "cpu", "blood", "nginx",
@@ -121,30 +113,50 @@ priv fn lens_allows_engine(lens: Option<Lens>, eng: str) -> bool {
     }
 }
 
-priv fn bing_time_filter(t: TimeRange) -> str {
+priv fn ddg_region_param(lang: str, is_pl: bool) -> str {
+    if lang == "pl" || (lang == "all" && is_pl) { "pl-pl" }
+    else if lang == "en" || lang == "en-US" { "us-en" }
+    else { "wt-wt" }
+}
+
+priv fn ddg_time_param(t: TimeRange) -> str {
     match t {
-        TimeRange.Day => "&filters=ex1%3a%22ez1%22"
-        TimeRange.Week => "&filters=ex1%3a%22ez2%22"
-        TimeRange.Month => "&filters=ex1%3a%22ez3%22"
-        TimeRange.Year => "&filters=ex1%3a%22ez5_19000_21000%22"
+        TimeRange.Day => "&df=d"
+        TimeRange.Week => "&df=w"
+        TimeRange.Month => "&df=m"
+        TimeRange.Year => "&df=y"
         TimeRange.Any => ""
     }
 }
 
-priv fn accept_lang_for(lang: str) -> str {
-    if lang == "pl" { "pl-PL,pl;q=0.9,en;q=0.6" }
+priv fn accept_lang_for(lang: str, is_pl: bool) -> str {
+    if lang == "pl" || (lang == "all" && is_pl) { "pl-PL,pl;q=0.9,en;q=0.6" }
     else if lang == "en" || lang == "en-US" { "en-US,en;q=0.9" }
     else { "en-US,en;q=0.9,pl;q=0.8" }
 }
 
-priv fn bing_mkt_param(lang: str) -> str {
-    if lang == "pl" { "&setlang=pl-PL&cc=PL" }
+priv fn bing_mkt_param(lang: str, is_pl: bool) -> str {
+    if lang == "pl" || (lang == "all" && is_pl) { "&setlang=pl-PL&cc=PL" }
     else if lang == "en" || lang == "en-US" { "&setlang=en-US&cc=US" }
     else { "" }
 }
 
+/// Anti-poisoning check: reject engine batches where fewer than 25% of results match any meaningful query token.
+pub fn is_batch_relevant(query: str, results: [SearchResult]) -> bool {
+    if results.len == 0u64 { return false }
+    let toks = meaningful_tokens(query)
+    if toks.len() == 0u64 { return true }
+    let matched: u64 = 0u64
+    for i in 0u64..results.len {
+        let (_, _, _, hits) = count_token_hits(toks.view_of(), results[i].title, results[i].domain, results[i].content)
+        if hits > 0u64 { matched += 1u64 }
+    }
+    matched * 4u64 >= results.len
+}
+
 pub struct EngineBatchOutput {
     pub results: Vec<SearchResult>
+    pub discussions: Vec<SearchResult>
     pub infobox: Option<Infobox>
     pub timings: Vec<EngineTiming>
 }
@@ -166,18 +178,19 @@ pub fn execute_engines(
     } else {
         "all"
     }
-    let al = accept_lang_for(eff_lang)
+    let is_pl = eff_lang == "pl" || has_polish_chars(q.clean)
+    let al = accept_lang_for(eff_lang, is_pl)
     let enc_q = url_encode(q.clean)
+    let core_q = extract_core_query(q.clean)
+    let has_distinct_core = lower_ascii(core_q) != lower_ascii(q.clean.trim()) && core_q.len() >= 3u64
     let page = if q.page < 1u32 { 1u32 } else { q.page }
-    let first_idx: u32 = (page - 1u32) * 10u32 + 1u32
 
-    // Snapshot circuit-breaker status in one lock acquisition
     let allowed = std.sync.Shared.with_mutex(stats, { st =>
         let m = Map.new<str, bool>()
         for name in [
-            "duckduckgo", "ddg_lite", "bing", "bing_html", "brave", "wikipedia", "wikipedia_pl", "wiki_summary",
-            "ddg_ia", "github", "stackoverflow", "archwiki", "hn", "mdn", "crates",
-            "bing_images", "bing_videos", "openstreetmap", "bing_news", "gnews",
+            "duckduckgo", "ddg_core", "reddit", "google", "brave", "wikipedia", "wikipedia_pl",
+            "wiki_summary", "ddg_ia", "github", "stackoverflow", "archwiki", "hn", "mdn",
+            "crates", "openalex", "bing_images", "bing_videos", "openstreetmap", "bing_news", "gnews",
         ] {
             m.insert(name.clone(), st.is_allowed(name, now_s))
         }
@@ -186,15 +199,44 @@ pub fn execute_engines(
 
     match q.category {
         Category.General => {
-            // 1. DuckDuckGo HTML & Lite (primary unpoisoned general web engines with region & time filters)
-            let kl = ddg_region_param(eff_lang)
+            let kl = ddg_region_param(eff_lang, is_pl)
             let df = ddg_time_param(q.time_range)
-            if (allowed.lookup("duckduckgo") ?? true) && lens_allows_engine(lens, "bing") {
+            let has_site_op = lower_ascii(q.clean).contains("site:")
+
+            // 1. Optional BYOK Serper.dev (Google Search Index)
+            if !settings.serper_api_key.is_empty() && (allowed.lookup("google") ?? true) {
+                let gl = if is_pl { "pl" } else { "us" }
+                let hl = if is_pl { "pl" } else { "en" }
+                let sb = std.bytes.Bytes.with_capacity(256u64)
+                sb.push_str("{\"q\":")
+                push_json_str(mut sb, q.clean)
+                sb.push_str(",\"gl\":\"$gl\",\"hl\":\"$hl\",\"num\":12,\"page\":$page}")
+                let r = http.ClientRequest.post("https://google.serper.dev/search")
+                    .with_json_body(sb.to_str() ?? "{}")
+                    .with_timeout(http.ClientTimeout { connect_ms: 1200u64, headers_ms: timeout_ms, total_ms: timeout_ms + 600u64, idle_ms: timeout_ms })
+                    .with_max_response_bytes(262_144u64)
+                let r2 = (move r).with_header("X-API-KEY", settings.serper_api_key) ?? http.ClientRequest.post("https://google.serper.dev/search")
+                slots.push(DispatchSlot { engine: "google", kind: "serper", req: move r2 })
+            }
+
+            // 2. Optional BYOK Brave Search API (Independent Index)
+            if !settings.brave_api_key.is_empty() && (allowed.lookup("brave") ?? true) {
+                let u = "https://api.search.brave.com/res/v1/web/search?q=$enc_q&count=12"
+                let r = build_get(u, BOT_UA, al, timeout_ms, 524_288u64)
+                let r2 = (move r).with_header("X-Subscription-Token", settings.brave_api_key) ?? build_get(u, BOT_UA, al, timeout_ms, 524_288u64)
+                slots.push(DispatchSlot { engine: "brave", kind: "brave_api", req: move r2 })
+            }
+
+            // 3. Primary Web Search: DuckDuckGo HTML (unpoisoned, region/language & time aware).
+            // Strictly 1 DDG POST per search so DDG never burst-throttles with 202.
+            let has_byok_web = !settings.serper_api_key.is_empty() || !settings.brave_api_key.is_empty()
+            if (allowed.lookup("duckduckgo") ?? true) && lens_allows_engine(lens, "bing") && q.lens != "forums" {
+                let ddg_q = if has_distinct_core && !has_site_op && page == 1u32 { url_encode(core_q) } else { enc_q.clone() }
                 let form = if page > 1u32 {
                     let s_off: u32 = (page - 1u32) * 10u32
-                    "q=$enc_q&kl=$kl$df&s=$s_off&dc=${s_off + 1u32}&v=l"
+                    "q=$ddg_q&kl=$kl$df&s=$s_off&dc=${s_off + 1u32}&v=l"
                 } else {
-                    "q=$enc_q&kl=$kl$df"
+                    "q=$ddg_q&kl=$kl$df"
                 }
                 slots.push(DispatchSlot {
                     engine: "duckduckgo",
@@ -202,76 +244,67 @@ pub fn execute_engines(
                     req: build_form_post("https://html.duckduckgo.com/html/", form, "https://html.duckduckgo.com/", al, timeout_ms, 524_288u64),
                 })
             }
-            if page == 1u32 && (allowed.lookup("ddg_lite") ?? true) && lens_allows_engine(lens, "bing") {
-                let form = "q=$enc_q&kl=$kl$df"
+
+            // 4. Reddit Discussions via DDG: run on Forums lens (replaces primary DDG) or alongside BYOK Google/Brave
+            if page == 1u32 && !has_site_op && (allowed.lookup("reddit") ?? true) && (q.lens == "forums" || has_byok_web) {
+                let rq = "${core_q} site:reddit.com"
+                let form = "q=${url_encode(rq)}&kl=$kl$df"
                 slots.push(DispatchSlot {
-                    engine: "ddg_lite",
-                    kind: "ddg_lite",
-                    req: build_form_post("https://lite.duckduckgo.com/lite/", form, "https://lite.duckduckgo.com/", al, timeout_ms, 262_144u64),
+                    engine: "reddit",
+                    kind: "ddg_reddit",
+                    req: build_form_post("https://html.duckduckgo.com/html/", form, "https://html.duckduckgo.com/", al, timeout_ms, 393_216u64),
                 })
             }
-            // Bing Web RSS (fast fallback, strictly validated by anti-poisoning gate)
-            if page == 1u32 && q.time_range == TimeRange.Any && (allowed.lookup("bing") ?? true) && lens_allows_engine(lens, "bing") {
-                let u = "https://www.bing.com/search?q=$enc_q${bing_mkt_param(eff_lang)}&format=rss"
-                slots.push(DispatchSlot { engine: "bing", kind: "bing_rss", req: build_get(u, BROWSER_UA, al, timeout_ms, 524_288u64) })
-            }
 
-            // 2. Optional Brave Search API (BYOK)
-            if !settings.brave_api_key.is_empty() && (allowed.lookup("brave") ?? true) && lens_allows_engine(lens, "brave") {
-                let u = "https://api.search.brave.com/res/v1/web/search?q=$enc_q&count=12"
-                let r = build_get(u, BOT_UA, al, timeout_ms, 524_288u64)
-                let r2 = (move r).with_header("X-Subscription-Token", settings.brave_api_key) ?? build_get(u, BOT_UA, al, timeout_ms, 524_288u64)
-                slots.push(DispatchSlot { engine: "brave", kind: "brave_api", req: move r2 })
-            }
-
-            // 3. Wikipedia (EN + PL when Polish query or PL lang)
+            // 6. Reference, Knowledge Panels, and Specialist APIs on Page 1
             if page == 1u32 {
-                let is_pl = eff_lang == "pl" || has_polish_chars(q.clean)
                 if (allowed.lookup("wikipedia") ?? true) && lens_allows_engine(lens, "wikipedia") && eff_lang != "pl" {
-                    let u = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$enc_q&format=json&srlimit=4"
+                    let u = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${url_encode(core_q)}&format=json&srlimit=3"
                     slots.push(DispatchSlot { engine: "wikipedia", kind: "wiki_en", req: build_get(u, BOT_UA, al, timeout_ms, 262_144u64) })
                 }
                 if is_pl && (allowed.lookup("wikipedia_pl") ?? true) && lens_allows_engine(lens, "wikipedia_pl") {
-                    let u = "https://pl.wikipedia.org/w/api.php?action=query&list=search&srsearch=$enc_q&format=json&srlimit=4"
+                    let u = "https://pl.wikipedia.org/w/api.php?action=query&list=search&srsearch=${url_encode(core_q)}&format=json&srlimit=3"
                     slots.push(DispatchSlot { engine: "wikipedia_pl", kind: "wiki_pl", req: build_get(u, BOT_UA, al, timeout_ms, 262_144u64) })
                 }
-                // Knowledge Panel: Wikipedia REST summary for concise topic queries (<= 4 words)
-                let words = split_tokens(q.clean)
-                if words.len() >= 1u64 && words.len() <= 4u64 && (allowed.lookup("wiki_summary") ?? true) {
+                let core_words = split_tokens(core_q)
+                if core_words.len() >= 1u64 && core_words.len() <= 4u64 && (allowed.lookup("wiki_summary") ?? true) {
                     let wlang = if is_pl { "pl" } else { "en" }
-                    let slug = url_encode(q.clean.trim().replace(" ", "_"))
+                    let slug = url_encode(core_q.replace(" ", "_"))
                     let u = "https://$wlang.wikipedia.org/api/rest_v1/page/summary/$slug"
-                    slots.push(DispatchSlot { engine: "wiki_summary", kind: "wiki_summary", req: build_get(u, BOT_UA, al, 1500u64, 131_072u64) })
+                    slots.push(DispatchSlot { engine: "wiki_summary", kind: "wiki_summary", req: build_get(u, BOT_UA, al, 1300u64, 131_072u64) })
                 }
-                if (allowed.lookup("ddg_ia") ?? true) && words.len() <= 6u64 {
-                    let u = "https://api.duckduckgo.com/?q=$enc_q&format=json&no_html=1&skip_disambig=1"
-                    slots.push(DispatchSlot { engine: "ddg_ia", kind: "ddg_ia", req: build_get(u, BOT_UA, al, 1400u64, 262_144u64) })
+                if (allowed.lookup("ddg_ia") ?? true) && core_words.len() <= 5u64 {
+                    let u = "https://api.duckduckgo.com/?q=${url_encode(core_q)}&format=json&no_html=1&skip_disambig=1"
+                    slots.push(DispatchSlot { engine: "ddg_ia", kind: "ddg_ia", req: build_get(u, BOT_UA, al, 1200u64, 262_144u64) })
                 }
 
-                // 4. Developer & technical specialist engines (fast JSON APIs!)
-                let dev_mode = is_dev_query(q.clean) || q.lens == "dev" || q.lens == "homelab" || q.lens == "forums"
-                if (allowed.lookup("github") ?? true) && lens_allows_engine(lens, "github") && (dev_mode || q.lens.is_empty()) {
-                    let u = "https://api.github.com/search/repositories?q=$enc_q&per_page=5"
+                let dev_mode = is_dev_query(q.clean) || q.lens == "dev" || q.lens == "homelab"
+                if dev_mode && (allowed.lookup("github") ?? true) && lens_allows_engine(lens, "github") {
+                    let u = "https://api.github.com/search/repositories?q=${url_encode(core_q)}&per_page=4"
                     slots.push(DispatchSlot { engine: "github", kind: "github", req: build_get(u, BOT_UA, al, timeout_ms, 262_144u64) })
                 }
-                if (allowed.lookup("stackoverflow") ?? true) && lens_allows_engine(lens, "stackoverflow") && (dev_mode || q.lens.is_empty()) {
-                    let u = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=$enc_q&site=stackoverflow&pagesize=5"
+                if dev_mode && (allowed.lookup("stackoverflow") ?? true) && lens_allows_engine(lens, "stackoverflow") {
+                    let u = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=$enc_q&site=stackoverflow&pagesize=4"
                     slots.push(DispatchSlot { engine: "stackoverflow", kind: "stackoverflow", req: build_get(u, BOT_UA, al, timeout_ms, 262_144u64) })
                 }
-                if (allowed.lookup("hn") ?? true) && lens_allows_engine(lens, "hn") && (dev_mode || q.lens == "forums" || q.lens.is_empty()) {
-                    let u = "https://hn.algolia.com/api/v1/search?query=$enc_q&hitsPerPage=5"
+                if (dev_mode || q.lens == "forums") && (allowed.lookup("hn") ?? true) && lens_allows_engine(lens, "hn") {
+                    let u = "https://hn.algolia.com/api/v1/search?query=${url_encode(core_q)}&hitsPerPage=4"
                     slots.push(DispatchSlot { engine: "hn", kind: "hn", req: build_get(u, BOT_UA, al, timeout_ms, 262_144u64) })
                 }
                 if dev_mode && (allowed.lookup("archwiki") ?? true) && lens_allows_engine(lens, "archwiki") {
-                    let u = "https://wiki.archlinux.org/api.php?action=opensearch&search=$enc_q&limit=4&format=json"
+                    let u = "https://wiki.archlinux.org/api.php?action=opensearch&search=${url_encode(core_q)}&limit=3&format=json"
                     slots.push(DispatchSlot { engine: "archwiki", kind: "archwiki", req: build_get(u, BOT_UA, al, timeout_ms, 131_072u64) })
                 }
                 if (is_webdev_query(q.clean) || q.lens == "dev") && (allowed.lookup("mdn") ?? true) && lens_allows_engine(lens, "mdn") {
-                    let u = "https://developer.mozilla.org/api/v1/search?q=$enc_q&size=4"
+                    let u = "https://developer.mozilla.org/api/v1/search?q=${url_encode(core_q)}&size=4"
                     slots.push(DispatchSlot { engine: "mdn", kind: "mdn", req: build_get(u, BOT_UA, al, timeout_ms, 131_072u64) })
                 }
+                if (q.lens == "academic") && (allowed.lookup("openalex") ?? true) {
+                    let u = "https://api.openalex.org/works?search=${url_encode(core_q)}&per-page=6"
+                    slots.push(DispatchSlot { engine: "openalex", kind: "openalex", req: build_get(u, BOT_UA, al, timeout_ms + 500u64, 262_144u64) })
+                }
                 if (q.lens == "dev" || lower_ascii(q.clean).contains("rust") || lower_ascii(q.clean).contains("crate")) && (allowed.lookup("crates") ?? true) {
-                    let u = "https://crates.io/api/v1/crates?q=$enc_q&per_page=4"
+                    let u = "https://crates.io/api/v1/crates?q=${url_encode(core_q)}&per_page=4"
                     slots.push(DispatchSlot { engine: "crates", kind: "crates", req: build_get(u, BOT_UA, al, timeout_ms, 131_072u64) })
                 }
             }
@@ -291,9 +324,8 @@ pub fn execute_engines(
             slots.push(DispatchSlot { engine: "openstreetmap", kind: "nominatim", req: build_get(u, BOT_UA, al, timeout_ms + 1000u64, 524_288u64) })
         }
         Category.News => {
-            let is_pl = eff_lang == "pl" || has_polish_chars(q.clean)
             if allowed.lookup("bing_news") ?? true {
-                let u = "https://www.bing.com/news/search?q=$enc_q${bing_mkt_param(eff_lang)}&format=rss"
+                let u = "https://www.bing.com/news/search?q=$enc_q${bing_mkt_param(eff_lang, is_pl)}&format=rss"
                 slots.push(DispatchSlot { engine: "bing_news", kind: "bing_news", req: build_get(u, BROWSER_UA, al, timeout_ms, 524_288u64) })
             }
             if allowed.lookup("gnews") ?? true {
@@ -305,10 +337,9 @@ pub fn execute_engines(
     }
 
     if slots.len() == 0u64 {
-        return EngineBatchOutput { results: [], infobox: .None, timings: [] }
+        return EngineBatchOutput { results: [], discussions: [], infobox: .None, timings: [] }
     }
 
-    // Build parallel request batch
     let reqs: Vec<http.ClientRequest> = Vec.with_capacity<http.ClientRequest>(slots.len())
     for s in slots { reqs.push(s.req.clone()) }
 
@@ -317,6 +348,7 @@ pub fn execute_engines(
     let batch_ms = (std.perf.now_ns() - t0) / 1_000_000u64
 
     let all_results: Vec<SearchResult> = []
+    let discussions: Vec<SearchResult> = []
     let wiki_box: Option<Infobox> = .None
     let ddg_box: Option<Infobox> = .None
     let timings: Vec<EngineTiming> = []
@@ -336,22 +368,30 @@ pub fn execute_engines(
                     } else if kind == "ddg_html" {
                         let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
                         parsed = parse_ddg_html(txt)
-                    } else if kind == "ddg_lite" {
+                    } else if kind == "ddg_core" {
                         let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
-                        parsed = parse_ddg_lite(txt)
-                    } else if kind == "bing_rss" {
-                        let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
-                        let cand = parse_bing_rss(txt)
-                        // Drop Microsoft anti-bot poisoned responses automatically
-                        if is_batch_relevant(q.clean, cand.view_of()) {
-                            parsed = move cand
+                        let items = parse_ddg_html(txt)
+                        for r in move items {
+                            r.engines = ["ddg_core"]
+                            parsed.push(move r)
                         }
-                    } else if kind == "bing_html" {
+                    } else if kind == "ddg_reddit" {
                         let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
-                        let cand = parse_bing_html(txt)
-                        if is_batch_relevant(q.clean, cand.view_of()) {
-                            parsed = move cand
+                        let items = parse_ddg_html(txt)
+                        for r in move items {
+                            if r.domain.contains("reddit.com") {
+                                r.engines = ["reddit"]
+                                if q.lens == "forums" {
+                                    parsed.push(move r)
+                                } else if discussions.len() < 4u64 {
+                                    discussions.push(move r)
+                                }
+                            }
                         }
+                    } else if kind == "serper" {
+                        parsed = parse_serper_api(raw_bytes)
+                    } else if kind == "brave_api" {
+                        parsed = parse_brave_api(raw_bytes)
                     } else if kind == "bing_images" {
                         let txt = std.text.from_utf8_slice(raw_bytes) ?? ""
                         parsed = parse_bing_images(txt)
@@ -375,27 +415,31 @@ pub fn execute_engines(
                     } else if kind == "archwiki" {
                         parsed = parse_archwiki(raw_bytes)
                     } else if kind == "hn" {
-                        parsed = parse_hn(raw_bytes)
+                        let items = parse_hn(raw_bytes)
+                        for r in move items {
+                            if q.lens == "forums" {
+                                parsed.push(move r)
+                            } else if discussions.len() < 6u64 {
+                                discussions.push(move r)
+                            }
+                        }
                     } else if kind == "mdn" {
                         parsed = parse_mdn(raw_bytes)
+                    } else if kind == "openalex" {
+                        parsed = parse_openalex(raw_bytes)
                     } else if kind == "crates" {
                         parsed = parse_crates(raw_bytes)
                     } else if kind == "nominatim" {
                         parsed = parse_nominatim(raw_bytes)
-                    } else if kind == "brave_api" {
-                        parsed = parse_brave_api(raw_bytes)
                     }
                     let cnt = parsed.len().to_u32()
                     for item in move parsed { all_results.push(move item) }
                     timings.push(EngineTiming { name: eng.clone(), ms: batch_ms, count: cnt, ok: true })
                     std.sync.Shared.with_mutex(stats, { mut st => st.record_ok(eng, batch_ms, cnt) })
-                } else {
-                    // 404 on wiki_summary is normal (not every query is a Wikipedia article title)
-                    if kind != "wiki_summary" {
-                        let msg = "HTTP ${resp.status}"
-                        timings.push(EngineTiming { name: eng.clone(), ms: batch_ms, count: 0u32, ok: false, error: msg.clone() })
-                        std.sync.Shared.with_mutex(stats, { mut st => st.record_err(eng, batch_ms, msg, now_s) })
-                    }
+                } else if kind != "wiki_summary" {
+                    let msg = "HTTP ${resp.status}"
+                    timings.push(EngineTiming { name: eng.clone(), ms: batch_ms, count: 0u32, ok: false, error: msg.clone() })
+                    std.sync.Shared.with_mutex(stats, { mut st => st.record_err(eng, batch_ms, msg, now_s) })
                 }
             }
             .Err(e) => {
@@ -409,7 +453,7 @@ pub fn execute_engines(
     }
 
     let final_box = if wiki_box.is_some() { wiki_box } else { ddg_box }
-    EngineBatchOutput { results: all_results, infobox: final_box, timings }
+    EngineBatchOutput { results: all_results, discussions, infobox: final_box, timings }
 }
 
 /// Fetch live autocomplete suggestions (Google Suggest with DuckDuckGo fallback + local `!bang` completion).
@@ -417,7 +461,6 @@ pub fn fetch_autocomplete(q: str, custom_bangs: [Bang]) -> Vec<str> needs { http
     let trimmed = q.trim()
     if trimmed.is_empty() { return [] }
 
-    // Instant local bang autocomplete when typing `!`
     if trimmed.starts_with("!") && !trimmed.contains(" ") {
         let pref = lower_ascii(trimmed[1u64..trimmed.len()].clone())
         let out: Vec<str> = []
@@ -444,7 +487,6 @@ pub fn fetch_autocomplete(q: str, custom_bangs: [Bang]) -> Vec<str> needs { http
             if items.len() > 0u64 { return items }
         }
     }
-    // Fallback to DuckDuckGo autocomplete
     let u2 = "https://duckduckgo.com/ac/?q=$enc&type=list"
     let req2 = build_get(u2, BROWSER_UA, "en-US,en;q=0.9,pl;q=0.8", 900u64, 65_536u64)
     if try { http.Client.execute(req2)? } is .Ok(resp2) {

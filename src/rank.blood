@@ -1,19 +1,21 @@
-/// Kagi-grade ranking & fusion: deduplication, Reciprocal Rank Fusion (RRF),
-/// query-token matching, Kagi Shield domain controls, Lenses, and optional GPU neural reranking.
+/// Kagi-grade ranking & fusion: brand/title deduplication, Reciprocal Rank Fusion (RRF),
+/// official-domain authority boost, SEO-slop demotion, domain controls, Lenses, and GPU neural reranking.
 namespace search
 
 priv fn engine_weight(name: str) -> f64 {
     match name {
-        "brave" => 1.75
-        "duckduckgo" => 1.70
-        "ddg_lite" => 1.45
-        "bing" => 1.40
+        "google" => 1.95
+        "brave" => 1.85
+        "duckduckgo" => 1.65
+        "ddg_core" => 1.60
         "wikipedia" | "wikipedia_pl" => 1.05
-        "github" => 0.95
-        "stackoverflow" => 0.95
-        "mdn" => 0.95
-        "archwiki" => 0.95
-        "hn" => 0.85
+        "github" => 0.92
+        "stackoverflow" => 0.92
+        "mdn" => 0.98
+        "archwiki" => 0.98
+        "hn" => 0.88
+        "reddit" => 0.90
+        "openalex" => 0.95
         "crates" => 0.85
         "bing_news" => 1.15
         "gnews" => 1.10
@@ -27,9 +29,9 @@ priv fn is_stopword(tok: str) -> bool {
         "what" | "is" | "are" | "was" | "were" | "the" | "how" | "why" | "who"
         | "when" | "where" | "which" | "to" | "for" | "of" | "in" | "on" | "at"
         | "by" | "with" | "from" | "and" | "or" | "an" | "does" | "can" | "do"
-        | "be" | "this" | "that" | "about" | "into" | "using"
+        | "be" | "this" | "that" | "about" | "into" | "using" | "best" | "top"
         | "jak" | "co" | "czy" | "dlaczego" | "kiedy" | "gdzie" | "na" | "po"
-        | "od" | "za" | "jest" | "sie" | "nie" | "dla" | "lub" => true
+        | "od" | "za" | "jest" | "sie" | "nie" | "dla" | "lub" | "to" => true
         _ => false
     }
 }
@@ -44,7 +46,8 @@ pub fn meaningful_tokens(query: str) -> Vec<str> {
 }
 
 priv fn is_specialist_engine(eng: str) -> bool {
-    eng == "mdn" || eng == "stackoverflow" || eng == "github" || eng == "hn" || eng == "archwiki" || eng == "crates"
+    eng == "mdn" || eng == "stackoverflow" || eng == "github" || eng == "hn"
+        || eng == "archwiki" || eng == "crates" || eng == "openalex"
 }
 
 pub fn count_token_hits(q_tokens: [str], title: str, domain: str, content: str) -> (u64, u64, u64, u64) {
@@ -68,8 +71,47 @@ pub fn count_token_hits(q_tokens: [str], title: str, domain: str, content: str) 
     (title_hits, dom_hits, body_hits, any_hits)
 }
 
-/// Evaluate Kagi Shield domain rules for `(domain, url)`.
-/// Specificity: Block > Pin > Raise > Lower > Normal (exact domain matches beat wildcards).
+/// Extract root brand key for cross-TLD dedup (`tripadvisor.co.uk` -> `tripadvisor`, `docs.cilium.io` -> `cilium`).
+pub fn domain_brand(domain: str) -> str {
+    let d = lower_ascii(domain)
+    let parts = d.split(".")
+    let n = parts.len()
+    if n < 2u64 { return d }
+    // Handle multi-part public suffixes like .co.uk, .com.pl, .org.uk
+    let last = parts[n - 1u64]
+    let penult = parts[n - 2u64]
+    if n >= 3u64 && (penult == "co" || penult == "com" || penult == "org" || penult == "net" || penult == "gov") && last.len() == 2u64 {
+        return parts[n - 3u64].clone()
+    }
+    penult.clone()
+}
+
+/// Built-in SEO content-farm / scraper / AI-slop demotion (Kagi-style cleanliness by default).
+priv fn is_seo_farm(domain: str) -> bool {
+    let d = lower_ascii(domain)
+    for bad in [
+        "geeksforgeeks.org", "w3schools.com", "tutorialspoint.com", "javatpoint.com",
+        "quora.com", "pinterest.", "fandom.com", "softonic.", "scribd.com",
+        "chegg.com", "coursehero.com", "simplilearn.com", "intellipaat.com",
+        "educba.com", "interviewbit.com", "csdn.net", "baike.baidu.com",
+        "zhihu.com", "restaurantguru.com", "alison.com", "badosa.com",
+        "makeuseof.com", "howtogeek.com", "tomsguide.com", "cnet.com",
+        "dev.to", "medium.com",
+    ] {
+        if d.contains(bad) { return true }
+    }
+    false
+}
+
+/// Slight demotion for generic SEO listicle titles ("The 10 Best ...", "Top 15 ...").
+priv fn is_listicle_title(title: str) -> bool {
+    let lo = lower_ascii(title.trim())
+    lo.starts_with("the 10 best ") || lo.starts_with("top 10 ") || lo.starts_with("top 15 ")
+        || lo.starts_with("10 best ") || lo.starts_with("15 best ") || lo.starts_with("20 best ")
+        || lo.starts_with("the 15 best ") || lo.starts_with("top10 ")
+}
+
+/// Evaluate user domain ranking rules for `(domain, url)`.
 pub fn match_domain_action(domain: str, url: str, rules: [DomainRule]) -> DomainAction {
     let best = DomainAction.Normal
     let best_prio: u8 = 0u8
@@ -92,20 +134,48 @@ pub fn match_domain_action(domain: str, url: str, rules: [DomainRule]) -> Domain
     best
 }
 
-/// Compute token overlap score between meaningful query tokens and (title, domain, content).
-priv fn lexical_boost(q_tokens: [str], title: str, domain: str, content: str) -> f64 {
+/// Compute token overlap + official domain authority score.
+priv fn lexical_boost(q_tokens: [str], title: str, domain: str, url: str, content: str) -> f64 {
     if q_tokens.len == 0u64 { return 0.0 }
     let (title_hits, dom_hits, body_hits, any_hits) = count_token_hits(q_tokens, title, domain, content)
     let denom = q_tokens.len.to_f64()
     let t_ratio = title_hits.to_f64() / denom
     let d_ratio = dom_hits.to_f64() / denom
     let b_ratio = body_hits.to_f64() / denom
-    let all_title_bonus = if q_tokens.len >= 2u64 && title_hits == q_tokens.len { 0.070 } else { 0.0 }
-    let coverage_bonus = if q_tokens.len >= 2u64 && any_hits == q_tokens.len { 0.045 } else { 0.0 }
-    t_ratio * 0.050 + d_ratio * 0.040 + b_ratio * 0.018 + all_title_bonus + coverage_bonus
+
+    let all_title_bonus = if q_tokens.len >= 2u64 && title_hits == q_tokens.len { 0.068 } else { 0.0 }
+    let coverage_bonus = if q_tokens.len >= 2u64 && any_hits == q_tokens.len { 0.042 } else { 0.0 }
+
+    // Official-site / primary documentation boost:
+    // If a core query token matches the domain's root brand (e.g. `cilium` in `cilium.io` or `docs.cilium.io`),
+    // promote it strongly so official docs & homepages beat third-party blog posts.
+    let brand = domain_brand(domain)
+    let official_bonus: f64 = 0.0f64
+    for i in 0u64..q_tokens.len {
+        if brand == q_tokens[i] && brand.len() >= 3u64 {
+            official_bonus = 0.095f64
+            // Extra polish for root homepage or official docs path
+            let u_lo = lower_ascii(url)
+            if domain.starts_with("docs.") || u_lo.contains("/docs/") || u_lo.ends_with(".io/") || u_lo.ends_with(".dev/") || u_lo.ends_with(".org/") {
+                official_bonus = 0.125f64
+            }
+            break
+        }
+    }
+
+    t_ratio * 0.048 + d_ratio * 0.040 + b_ratio * 0.018 + all_title_bonus + coverage_bonus + official_bonus
 }
 
-/// Fuse, deduplicate, apply Kagi Shield rules & Lenses, and sort results descending by score.
+/// Normalize title for mirror deduplication (e.g. identical Tripadvisor pages on .com/.pl/.co.uk).
+pub fn norm_title_key(title: str) -> str {
+    let toks = split_tokens(title)
+    let cap = std.num.min(toks.len(), 7u64)
+    let kept: Vec<str> = []
+    for i in 0u64..cap { kept.push(toks[i].clone()) }
+    std.text.join(kept, " ")
+}
+
+/// Fuse, deduplicate, apply domain rules, SEO demotion, brand diversity, and Lenses.
 pub fn fuse_and_rank(
     query: str,
     raw_results: Vec<SearchResult>,
@@ -113,14 +183,15 @@ pub fn fuse_and_rank(
     lens: Option<Lens>,
 ) -> Vec<SearchResult> {
     let q_tokens = meaningful_tokens(query)
+    let is_site_query = lower_ascii(query).contains("site:")
     let by_key = Map.new<str, u64>()
+    let by_title_brand = Map.new<str, u64>()
     let merged: Vec<SearchResult> = []
 
     for r in raw_results {
         let act = match_domain_action(r.domain, r.url, rules)
         if act == DomainAction.Block { continue }
 
-        // Check lens exclusions
         if lens is .Some(l) {
             let excluded = false
             for ex in l.exclude_domains {
@@ -133,23 +204,32 @@ pub fn fuse_and_rank(
         }
 
         let eng = if r.engines.len() > 0u64 { r.engines[0].clone() } else { "web" }
-        // Drop irrelevant specialist results that matched only stopwords
         if is_specialist_engine(eng) && q_tokens.len() > 0u64 {
-            let (_, _, _, any_hits) = count_token_hits(q_tokens.view_of(), r.title, r.domain, r.content)
+            let (title_hits, _, _, any_hits) = count_token_hits(q_tokens.view_of(), r.title, r.domain, r.content)
             if any_hits == 0u64 { continue }
+            if (eng == "wikipedia" || eng == "wikipedia_pl") && q_tokens.len() >= 3u64 && any_hits < 2u64 && title_hits == 0u64 {
+                continue
+            }
         }
-        let rrf_add = engine_weight(eng) / (18.0 + r.rank_in_engine.to_f64())
-        let key = if r.canonical_url.is_empty() { canonical_url(r.url) } else { r.canonical_url.clone() }
 
-        match by_key.lookup(key) {
+        let rrf_add = engine_weight(eng) / (16.0 + r.rank_in_engine.to_f64())
+        let key = if r.canonical_url.is_empty() { canonical_url(r.url) } else { r.canonical_url.clone() }
+        let brand = domain_brand(r.domain)
+        let tb_key = "$brand|${norm_title_key(r.title)}"
+
+        let hit_idx: Option<u64> = match by_key.lookup(key) {
+            .Some(idx) => .Some(idx)
+            .None => if !tb_key.ends_with("|") { by_title_brand.lookup(tb_key) } else { .None }
+        }
+
+        match hit_idx {
             .Some(idx) => {
-                // Merge into existing result
                 let existing = merged[idx].clone()
                 if !existing.engines.contains(eng) {
                     existing.engines.push(eng)
-                    existing.score = existing.score + rrf_add + 0.025
+                    existing.score = existing.score + rrf_add + 0.032
                 } else {
-                    existing.score = existing.score + rrf_add * 0.25
+                    existing.score = existing.score + rrf_add * 0.2
                 }
                 if r.content.len() > existing.content.len() {
                     existing.content = r.content.clone()
@@ -168,22 +248,31 @@ pub fn fuse_and_rank(
             .None => {
                 let item = r.clone()
                 item.domain_action = act
-                item.score = rrf_add + lexical_boost(q_tokens.view_of(), item.title, item.domain, item.content)
+                item.score = rrf_add + lexical_boost(q_tokens.view_of(), item.title, item.domain, item.url, item.content)
                 let idx = merged.len()
                 by_key.insert(key, idx)
+                if !tb_key.ends_with("|") { by_title_brand.insert(tb_key, idx) }
                 merged.push(move item)
             }
         }
     }
 
-    // Apply Kagi Shield multipliers, Lens boosts, and domain diversity penalty
+    // Apply domain ranking multipliers, SEO-farm demotion, and Lenses
     for i in 0u64..merged.len() {
         let s = merged[i].score
         match merged[i].domain_action {
             DomainAction.Pin => s = s + 100.0
-            DomainAction.Raise => s = s * 1.22
+            DomainAction.Raise => s = s * 1.18
             DomainAction.Lower => s = s * 0.25
+            DomainAction.Normal => {
+                if is_seo_farm(merged[i].domain) {
+                    s = s * 0.52
+                }
+            }
             _ => ()
+        }
+        if is_listicle_title(merged[i].title) && merged[i].domain_action != DomainAction.Pin {
+            s = s * 0.76
         }
         if lens is .Some(l) {
             if l.include_domains.len() > 0u64 {
@@ -194,33 +283,30 @@ pub fn fuse_and_rank(
                         break
                     }
                 }
-                if matched_inc {
-                    s = s * 2.4
-                } else {
-                    s = s * 0.35
-                }
+                if matched_inc { s = s * 2.3 } else { s = s * 0.35 }
             }
         }
-        // Small boost for HTTPS & non-empty snippet
         if merged[i].url.starts_with("https://") { s = s + 0.002 }
         if merged[i].content.is_empty() && merged[i].category == Category.General { s = s * 0.85 }
         merged[i].score = s
     }
 
-    // Sort descending by score (insertion sort on <=100 items is sub-microsecond and zero-alloc!)
     sort_results_desc(mut merged)
 
-    // Mild domain-crowding penalty for general web results (keep max 2 consecutive from same domain unless pinned)
-    if merged.len() > 3u64 && merged[0].category == Category.General {
-        let dom_counts = Map.new<str, u32>()
+    // Strict brand-level diversity (max 1 per brand in top tier unless pinned or `site:` query)
+    if merged.len() > 2u64 && merged[0].category == Category.General && !is_site_query {
+        let brand_counts = Map.new<str, u32>()
         for i in 0u64..merged.len() {
             if merged[i].domain_action == DomainAction.Pin { continue }
-            let d = merged[i].domain.clone()
-            let cnt = dom_counts.lookup(d) ?? 0u32
-            if cnt >= 2u32 {
-                merged[i].score = merged[i].score * 0.62
+            let b = domain_brand(merged[i].domain)
+            let cnt = brand_counts.lookup(b) ?? 0u32
+            if cnt == 1u32 {
+                // Allow a second page from an official/high-value site lower down, not back-to-back
+                merged[i].score = merged[i].score * 0.72
+            } else if cnt >= 2u32 {
+                merged[i].score = merged[i].score * 0.42
             }
-            dom_counts.insert(d, cnt + 1u32)
+            brand_counts.insert(b, cnt + 1u32)
         }
         sort_results_desc(mut merged)
     }
@@ -242,8 +328,14 @@ pub fn sort_results_desc(mut xs: Vec<SearchResult>) {
     }
 }
 
+priv fn sigmoid(x: f64) -> f64 {
+    if x >= 20.0 { return 1.0 }
+    if x <= -20.0 { return 0.0 }
+    1.0 / (1.0 + std.f64.exp(-x))
+}
+
 /// Optional neural cross-encoder reranking using local GPU `bge-reranker-v2-m3`.
-/// Strict 900ms timeout; fails open gracefully so search never stalls if GPU is sleeping or busy.
+/// Normalizes raw cross-encoder logits via sigmoid into [0, 1] before blending with RRF.
 pub fn maybe_neural_rerank(
     query: str,
     mut results: Vec<SearchResult>,
@@ -251,8 +343,7 @@ pub fn maybe_neural_rerank(
     reranker_model: str,
 ) -> bool needs { http.Client } {
     if reranker_url.is_empty() || results.len() < 3u64 { return false }
-    // Rerank top 18 non-pinned results
-    let cap = std.num.min(results.len(), 18u64)
+    let cap = std.num.min(results.len(), 16u64)
     let body = std.bytes.Bytes.with_capacity(4096u64)
     body.push_str("{\"model\":")
     push_json_str(mut body, if reranker_model.is_empty() { "bge-reranker-v2-m3" } else { reranker_model })
@@ -262,7 +353,7 @@ pub fn maybe_neural_rerank(
     for i in 0u64..cap {
         if i > 0u64 { body.push_byte(',') }
         let doc = "${results[i].title} - ${results[i].content}"
-        push_json_str(mut body, truncate_utf8(doc, 400u64))
+        push_json_str(mut body, truncate_utf8(doc, 380u64))
     }
     body.push_str("]}")
     let payload = body.to_str() ?? return false
@@ -280,28 +371,27 @@ pub fn maybe_neural_rerank(
 
     let req = http.ClientRequest.post(endpoint)
         .with_json_body(payload)
-        .with_timeout(http.ClientTimeout { connect_ms: 400u64, headers_ms: 900u64, total_ms: 1100u64, idle_ms: 500u64 })
+        .with_timeout(http.ClientTimeout { connect_ms: 350u64, headers_ms: 850u64, total_ms: 1000u64, idle_ms: 500u64 })
         .with_max_response_bytes(131_072u64)
 
     let resp = try { http.Client.execute(req)? } catch { _ => return false }
     if !resp.is_ok() { return false }
 
-    // Parse `{"results":[{"index":0,"relevance_score":0.95}, ...]}`
     let updated = false
     let _ = try {
         let cur = std.json.Cursor.new(resp.bytes())
         let arr = cur.field("results")?
         while arr.next_elem()? is .Some(item) {
             let idx = item.u64_or("index", 999u64)?
-            let rel = item.f64_or("relevance_score", 0.0)?
+            let logit = item.f64_or("relevance_score", 0.0)?
             if idx < cap && results[idx].domain_action != DomainAction.Pin {
-                // Blend 65% neural cross-encoder + 35% RRF/Kagi Shield score
+                let prob = sigmoid(logit)
                 let action_mul: f64 = match results[idx].domain_action {
-                    DomainAction.Raise => 1.25
-                    DomainAction.Lower => 0.45
+                    DomainAction.Raise => 1.15
+                    DomainAction.Lower => 0.40
                     _ => 1.0
                 }
-                results[idx].score = (rel * 0.65 + results[idx].score * 3.5) * action_mul
+                results[idx].score = (prob * 0.55 + results[idx].score * 1.45) * action_mul
                 updated = true
             }
         }

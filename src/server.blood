@@ -27,6 +27,7 @@ pub const R_FAVICON_SVG: u32 = 22u32
 pub const R_LOGO_SVG: u32 = 23u32
 pub const R_APP_CSS: u32 = 24u32
 pub const R_APP_JS: u32 = 25u32
+pub const R_API_SEARCH: u32 = 26u32
 
 /// Shared state passed to both the reactor `Exchange` and concurrent `WorkerHandler`.
 pub struct AppState {
@@ -163,6 +164,7 @@ pub fn run_search(
             lens: q.lens,
             page: q.page,
             results: [],
+            discussions: [],
             answers: [],
             infobox: .None,
             suggestions: [],
@@ -224,6 +226,22 @@ pub fn run_search(
         reranked = maybe_neural_rerank(q.clean, mut ranked, settings.reranker_url, settings.reranker_model)
     }
 
+    // Filter blocked domains out of discussion threads and deduplicate by canonical URL + normalized title
+    let clean_discussions: Vec<SearchResult> = []
+    let seen_disc = Map.new<str, bool>()
+    let seen_disc_title = Map.new<str, bool>()
+    for d in move batch.discussions {
+        if clean_discussions.len() >= 6u64 { break }
+        if match_domain_action(d.domain, d.url, rules.view_of()) == DomainAction.Block { continue }
+        let ck = if d.canonical_url.is_empty() { canonical_url(d.url) } else { d.canonical_url.clone() }
+        if seen_disc.lookup(ck).is_some() { continue }
+        let tk = norm_title_key(d.title)
+        if !tk.is_empty() && seen_disc_title.lookup(tk).is_some() { continue }
+        seen_disc.insert(move ck, true)
+        if !tk.is_empty() { seen_disc_title.insert(move tk, true) }
+        clean_discussions.push(move d)
+    }
+
     let total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
     let sid = mint_sid(q.clean, t0)
     let auto_ai = q.category == Category.General && should_auto_ai(q.clean, settings.ai_mode, q.force_ai, answers.len() > 0u64)
@@ -237,6 +255,7 @@ pub fn run_search(
         lens: q.lens,
         page: q.page,
         results: ranked,
+        discussions: clean_discussions,
         answers,
         infobox: batch.infobox,
         suggestions: [],
@@ -295,22 +314,80 @@ priv fn handle_worker_route(
 ) -> http.Outcome needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     match meta.route_id {
         R_SEARCH => {
+            let (settings, lenses, profiles, custom_bangs) = std.sync.Shared.with_mutex(state.store, { st =>
+                (st.settings.clone(), st.lenses.clone(), st.llm_profiles.clone(), st.custom_bangs.clone())
+            })
+            let q = parse_search_query(req, settings.default_lang)
+            if q.format_json {
+                match run_search(state, move q, now_s) {
+                    .Err(redirect_url) => {
+                        http.Outcome.Reply(http.Response.text(302u16, "").with_header("Location", redirect_url))
+                    }
+                    .Ok(resp) => {
+                        http.Outcome.Reply(json_resp(200u16, render_searxng_json(resp)))
+                    }
+                }
+            } else {
+                // Instant HTML App-Shell path: resolve bangs, evaluate instant answers, hydrate from RAM cache if warm,
+                // or return crisp skeletons in <3ms while the SPA fetches /api/search asynchronously.
+                match resolve_bang(q.raw, custom_bangs.view_of()) {
+                    BangResolution.Redirect { url, bang: _ } => {
+                        std.sync.Shared.with_mutex(state.stats, { mut st => st.bang_redirects += 1u64 })
+                        return http.Outcome.Reply(http.Response.text(302u16, "").with_header("Location", url))
+                    }
+                    BangResolution.InternalCategory { category, clean_query } => {
+                        q.category = category
+                        q.clean = clean_query
+                    }
+                    BangResolution.InternalLens { lens_id, clean_query } => {
+                        q.lens = lens_id
+                        q.clean = clean_query
+                    }
+                    BangResolution.InternalAi { clean_query } => {
+                        q.force_ai = true
+                        q.clean = clean_query
+                    }
+                    BangResolution.None => ()
+                }
+
+                let t0 = std.perf.now_ns()
+                let answers: Vec<InstantAnswer> = if q.clean.is_empty() { [] } else { evaluate_instant_answers(q) }
+                let cached_opt: Option<SearchResponse> = .None
+                if !q.clean.is_empty() && !q.no_cache {
+                    let ckey = search_cache_key(q)
+                    if std.sync.Shared.with_mutex(state.cache, { mut c => c.get_search(ckey, now_s) }) is .Some(hit) {
+                        std.sync.Shared.with_mutex(state.stats, { mut st =>
+                            st.total_searches += 1u64
+                            st.cache_hits += 1u64
+                            if answers.len() > 0u64 { st.instant_hits += 1u64 }
+                        })
+                        let hydrated = hit
+                        hydrated.answers = answers.clone()
+                        hydrated.total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
+                        hydrated.auto_ai = q.category == Category.General && should_auto_ai(q.clean, settings.ai_mode, q.force_ai, hydrated.answers.len() > 0u64)
+                        cached_opt = .Some(hydrated)
+                    }
+                }
+                http.Outcome.Reply(html_resp(200u16, render_search_shell_html(
+                    state.cfg,
+                    q,
+                    answers.view_of(),
+                    cached_opt,
+                    settings,
+                    lenses.view_of(),
+                    profiles.view_of(),
+                )))
+            }
+        }
+        R_API_SEARCH => {
             let def_lang = std.sync.Shared.with_mutex(state.store, { st => st.settings.default_lang.clone() })
             let q = parse_search_query(req, def_lang)
-            let is_json = q.format_json
             match run_search(state, move q, now_s) {
                 .Err(redirect_url) => {
-                    http.Outcome.Reply(http.Response.text(302u16, "").with_header("Location", redirect_url))
+                    http.Outcome.Reply(json_resp(200u16, "{\"redirect\":${std.json.encode(redirect_url)}}"))
                 }
                 .Ok(resp) => {
-                    if is_json {
-                        http.Outcome.Reply(json_resp(200u16, render_searxng_json(resp)))
-                    } else {
-                        let (settings, lenses, profiles) = std.sync.Shared.with_mutex(state.store, { st =>
-                            (st.settings.clone(), st.lenses.clone(), st.llm_profiles.clone())
-                        })
-                        http.Outcome.Reply(html_resp(200u16, render_results_html(state.cfg, resp, settings, lenses.view_of(), profiles.view_of())))
-                    }
+                    http.Outcome.Reply(json_resp(200u16, render_rich_api_json(state.cfg, resp)))
                 }
             }
         }
@@ -551,6 +628,7 @@ pub layer SearchExchange(state: AppState): http.Exchange needs { std.sys.Clock }
 
         // Concurrent worker-pool routes (upstream HTTP & SQLite)
         b.add_with_plan(.Get, "/search", R_SEARCH, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, "/api/search", R_API_SEARCH, http.BodyPlan.Worker {})?
         b.add_with_plan(.Get, "/autocompleter", R_AUTOCOMPLETE, http.BodyPlan.Worker {})?
         b.add_with_plan(.Get, "/api/suggest", R_SUGGEST, http.BodyPlan.Worker {})?
         b.add_with_plan(.Get, "/proxy/favicon", R_FAVICON_PROXY, http.BodyPlan.Worker {})?
