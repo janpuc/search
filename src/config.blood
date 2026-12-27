@@ -140,35 +140,67 @@ pub fn default_lenses() -> Vec<Lens> {
 /// Default pluggable LLM presets (pre-wired for home-ops agentgateway + custom BYO LLM).
 pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
     let profiles: Vec<LlmProfile> = []
-    if !cfg.llm_base_url.is_empty() && !cfg.llm_model.is_empty() {
-        let short = match try { cfg.llm_model.find("/")? } {
-            .Ok(sl) => cfg.llm_model[sl + 1u64..cfg.llm_model.len()].clone()
-            .Err(_) => cfg.llm_model.clone()
-        }
-        profiles.push(LlmProfile {
-            id: "default",
-            name: short,
-            provider: cfg.llm_provider.clone(),
-            base_url: cfg.llm_base_url.clone(),
-            api_key: cfg.llm_api_key.clone(),
-            model: cfg.llm_model.clone(),
-            temperature: 0.2,
-            max_tokens: 900u32,
-            system_prompt: "",
-        })
-    } else {
-        profiles.push(LlmProfile {
-            id: "default",
-            name: "deepseek-v4.1-flash",
-            provider: "openai",
-            base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
-            api_key: cfg.llm_api_key.clone(),
-            model: "alibaba/deepseek-v4.1-flash",
-            temperature: 0.2,
-            max_tokens: 900u32,
-            system_prompt: "",
-        })
+    let default_base = if !cfg.llm_base_url.is_empty() { cfg.llm_base_url.clone() } else { "http://agentgateway.ai.svc.cluster.local:8080/v1" }
+    let default_model = if !cfg.llm_model.is_empty() { cfg.llm_model.clone() } else { "gemini/gemini-4-hydrogen" }
+    let short = match try { default_model.find("/")? } {
+        .Ok(sl) => default_model[sl + 1u64..default_model.len()].clone()
+        .Err(_) => default_model.clone()
     }
+    profiles.push(LlmProfile {
+        id: "default",
+        name: short,
+        provider: cfg.llm_provider.clone(),
+        base_url: default_base.clone(),
+        api_key: cfg.llm_api_key.clone(),
+        model: default_model,
+        temperature: 0.25,
+        max_tokens: 1400u32,
+        system_prompt: "",
+    })
+    profiles.push(LlmProfile {
+        id: "claude-sonnet",
+        name: "claude-sonnet-5-6",
+        provider: "openai",
+        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+        api_key: cfg.llm_api_key.clone(),
+        model: "anthropic/claude-sonnet-5-6",
+        temperature: 0.25,
+        max_tokens: 1400u32,
+        system_prompt: "",
+    })
+    profiles.push(LlmProfile {
+        id: "deepseek-pro",
+        name: "deepseek-v4-pro",
+        provider: "openai",
+        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+        api_key: cfg.llm_api_key.clone(),
+        model: "alibaba/deepseek-v4-pro",
+        temperature: 0.25,
+        max_tokens: 1400u32,
+        system_prompt: "",
+    })
+    profiles.push(LlmProfile {
+        id: "gpt-sol",
+        name: "gpt-6.2-sol",
+        provider: "openai",
+        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+        api_key: cfg.llm_api_key.clone(),
+        model: "openai/gpt-6.2-sol",
+        temperature: 0.25,
+        max_tokens: 1400u32,
+        system_prompt: "",
+    })
+    profiles.push(LlmProfile {
+        id: "deepseek-flash",
+        name: "deepseek-v4.1-flash",
+        provider: "openai",
+        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+        api_key: cfg.llm_api_key.clone(),
+        model: "alibaba/deepseek-v4.1-flash",
+        temperature: 0.25,
+        max_tokens: 1400u32,
+        system_prompt: "",
+    })
     profiles.push(LlmProfile {
         id: "local-qwen",
         name: "qwen3-1.7b (local)",
@@ -176,28 +208,6 @@ pub fn default_llm_profiles(cfg: BootConfig) -> Vec<LlmProfile> {
         base_url: "http://qwen3-1-7b.ai.svc.cluster.local:8080/v1",
         api_key: "",
         model: "qwen3-1.7b",
-        temperature: 0.2,
-        max_tokens: 700u32,
-        system_prompt: "",
-    })
-    profiles.push(LlmProfile {
-        id: "gemini-flash",
-        name: "gemini-3.5-flash-lite",
-        provider: "openai",
-        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
-        api_key: cfg.llm_api_key.clone(),
-        model: "gemini/gemini-3.5-flash-lite",
-        temperature: 0.2,
-        max_tokens: 900u32,
-        system_prompt: "",
-    })
-    profiles.push(LlmProfile {
-        id: "claude-haiku",
-        name: "claude-haiku-5-5",
-        provider: "openai",
-        base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
-        api_key: cfg.llm_api_key.clone(),
-        model: "anthropic/claude-haiku-5-5",
         temperature: 0.2,
         max_tokens: 900u32,
         system_prompt: "",

@@ -10,11 +10,12 @@ priv fn bind_addr_of(host: str) -> u32 {
 priv fn ai_worker_loop(
     ch: std.sync.Channel<AiJob>,
     hub: std.sync.Shared<std.sync.Mutex<AiHub>>,
+    stats: std.sync.Shared<std.sync.Mutex<StatsRegistry>>,
     wake: http.ServerHandle,
-) needs { http.Client } {
+) needs { http.Client, std.sys.Stdio } {
     loop {
         match try { ch.recv()? } {
-            .Ok(job) => run_ai_job(job, hub, wake)
+            .Ok(job) => run_ai_job(job, hub, stats, wake)
             .Err(_) => break
         }
     }
@@ -82,10 +83,12 @@ priv fn serve(cfg: BootConfig) needs { std.sys.Host, std.tasks.Tasks, http.Clien
             for _ in 0u64..cfg.ai_workers {
                 let t = fork {
                     let w_hub = state.ai_hub.share()
+                    let w_stats = state.stats.share()
                     let w_wake = handle.share()
                     defer std.sync.Shared.release_mutex<AiHub>(move w_hub)
+                    defer std.sync.Shared.release_mutex<StatsRegistry>(move w_stats)
                     defer w_wake.release()
-                    ai_worker_loop(ai_ch, w_hub, w_wake)
+                    ai_worker_loop(ai_ch, w_hub, w_stats, w_wake)
                 }
                 ai_tasks.push_linear(move t)
             }

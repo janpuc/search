@@ -1,9 +1,8 @@
-/// Streaming AI Overview engine with pluggable OpenAI-compatible and Anthropic LLMs.
-/// Uses `http.Client.open` + `http.Client.read_body` for true token-by-token SSE streaming
-/// pushed straight into the HTTP reactor via `AiHub` + `ServerHandle.wake()`.
+/// Streaming AI Overview engine with live webpage grounding and pluggable OpenAI/Anthropic LLMs.
+/// Fetches top result pages in parallel for deep context, then streams token-by-token SSE into the HTTP reactor.
 namespace search
 
-pub const DEFAULT_AI_SYSTEM_PROMPT: str = "You are a fast, direct search overview assistant. Answer the user's query using ONLY the numbered web search results provided below. Rules: be concise, scannable, and factual; cite claims inline with [1], [2], etc. matching the source numbers; use short bullet points or 1-2 short paragraphs; match the user's query language (English or Polish); do not use em dashes, en dashes, or semicolons; if the sources do not contain the answer, say so briefly."
+pub const DEFAULT_AI_SYSTEM_PROMPT: str = "You are a sharp, knowledgeable search assistant. Give a direct, insightful, accurate answer to the user's query. Guidelines: lead with the clearest direct answer in 1-2 sentences, then add structured bullets, concrete numbers, trade-offs, a markdown table, or a short code block only when it genuinely adds value. Synthesize the provided web sources, full page excerpts, and community discussions rather than repeating snippets one by one. Cite web claims inline with [1], [2], etc. matching the source numbers. For current events, prices, versions, or fast-changing facts, rely on the provided sources and today's date. For well-established knowledge, geography, history, or technical reasoning, combine the sources with your own accurate knowledge instead of refusing when a snippet is brief. Match the user's language (English or Polish). Be concise, scannable, and natural. Never use em dashes, en dashes, or semicolons."
 
 /// Decide whether AI Overview should auto-trigger for this query under `mode`.
 pub fn should_auto_ai(query: str, mode: str, force: bool, has_instant: bool) -> bool {
@@ -37,6 +36,7 @@ pub struct AiSource {
     pub url: str
     pub domain: str
     pub snippet: str
+    pub page_excerpt: str = ""
 }
 
 /// One active streaming AI response slot polled by `Exchange.pull`.
@@ -124,10 +124,14 @@ pub fn AiHub.cancel(mut h: AiHub, flight_id: u64) {
 /// Job sent over a Channel from the HTTP handler to an AI streaming worker.
 pub struct AiJob {
     pub flight_id: u64
+    pub trace_id: str = ""
+    pub today_date: str = ""
     pub query: str
     pub followup: str = ""
     pub prev_answer: str = ""
+    pub infobox_text: str = ""
     pub sources: Vec<AiSource>
+    pub discussions: Vec<AiSource> = []
     pub profile: LlmProfile
     pub custom_system_prompt: str = ""
 }
@@ -149,6 +153,128 @@ priv fn finish_and_wake(hub: std.sync.Shared<std.sync.Mutex<AiHub>>, wake: http.
     wake.wake()
 }
 
+/// Strip noisy HTML containers (`<script>`, `<style>`, `<nav>`, `<header>`, `<footer>`, `<svg>`, `<noscript>`)
+/// and extract clean readable prose up to `max_chars` for deep AI grounding.
+pub fn extract_page_prose(html: str, max_chars: u64) -> str {
+    let lo = lower_ascii(html)
+    let len = html.len()
+    let out = std.bytes.Bytes.with_capacity(std.num.min(max_chars + 128u64, 4096u64))
+    let i: u64 = 0u64
+    let in_tag = false
+    let prev_space = true
+
+    // Prefer starting from `<main` or `<article` or `<body` when present to skip head/nav boilerplate
+    if try { lo.find("<main")? } is .Ok(m) {
+        i = m
+    } else if try { lo.find("<article")? } is .Ok(a) {
+        i = a
+    } else if try { lo.find("<body")? } is .Ok(b) {
+        i = b
+    }
+
+    let bytes = std.bytes.of_str(html)
+    while i < len && out.len() < max_chars {
+        let c = bytes[i]
+        if c == '<' {
+            // Check for noisy block tags to skip completely
+            let rem_lo = lo[i..std.num.min(i + 16u64, len)]
+            let skip_end = ""
+            if rem_lo.starts_with("<script") { skip_end = "</script>" }
+            else if rem_lo.starts_with("<style") { skip_end = "</style>" }
+            else if rem_lo.starts_with("<noscript") { skip_end = "</noscript>" }
+            else if rem_lo.starts_with("<svg") { skip_end = "</svg>" }
+            else if rem_lo.starts_with("<nav") { skip_end = "</nav>" }
+            else if rem_lo.starts_with("<footer") { skip_end = "</footer>" }
+            else if rem_lo.starts_with("<!--") { skip_end = "-->" }
+
+            if !skip_end.is_empty() {
+                match try { lo.find_from(skip_end, i + 4u64)? } {
+                    .Ok(end_p) => { i = end_p + skip_end.len(); continue }
+                    .Err(_) => break
+                }
+            }
+            in_tag = true
+            if !prev_space && out.len() > 0u64 {
+                out.push_byte(' ')
+                prev_space = true
+            }
+            i += 1u64
+            continue
+        }
+        if in_tag {
+            if c == '>' { in_tag = false }
+            i += 1u64
+            continue
+        }
+        if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+            if !prev_space && out.len() > 0u64 {
+                out.push_byte(' ')
+                prev_space = true
+            }
+        } else {
+            out.push_byte(c)
+            prev_space = false
+        }
+        i += 1u64
+    }
+
+    let raw = out.to_str() ?? ""
+    truncate_utf8(html_unescape(raw).trim(), max_chars)
+}
+
+priv fn is_readable_page_url(url: str) -> bool {
+    if !is_safe_public_url(url) { return false }
+    let lo = lower_ascii(url)
+    if lo.ends_with(".pdf") || lo.ends_with(".png") || lo.ends_with(".jpg") || lo.ends_with(".jpeg")
+        || lo.ends_with(".webp") || lo.ends_with(".gif") || lo.ends_with(".mp4") || lo.ends_with(".zip") {
+        return false
+    }
+    if lo.contains("youtube.com/watch") || lo.contains("youtu.be/") || lo.contains("vimeo.com/") {
+        return false
+    }
+    true
+}
+
+/// Fetch top 3 safe public result pages in parallel (strict 1100ms budget) so the LLM reads real page content.
+priv fn enrich_sources_with_pages(mut sources: Vec<AiSource>) -> (u64, u64) needs { http.Client } {
+    if sources.len() == 0u64 { return (0u64, 0u64) }
+    let t0 = std.perf.now_ns()
+    let reqs: Vec<http.ClientRequest> = []
+    let idxs: Vec<u64> = []
+    for i in 0u64..sources.len() {
+        if reqs.len() >= 3u64 { break }
+        if is_readable_page_url(sources[i].url) {
+            let r0 = http.ClientRequest.get(sources[i].url.clone())
+                .with_timeout(http.ClientTimeout { connect_ms: 550u64, headers_ms: 850u64, total_ms: 1100u64, idle_ms: 800u64 })
+                .with_max_response_bytes(131_072u64)
+            let r1 = (move r0).with_header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:134.0) Gecko/20100101 Firefox/134.0") ?? http.ClientRequest.get(sources[i].url.clone())
+            let r2 = (move r1).with_header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9") ?? http.ClientRequest.get(sources[i].url.clone())
+            reqs.push(move r2)
+            idxs.push(i)
+        }
+    }
+    if reqs.len() == 0u64 { return (0u64, 0u64) }
+    let resps = http.Client.execute_all(reqs, 3u64)
+    let read_ok: u64 = 0u64
+    for k in 0u64..resps.len() {
+        if resps[k] is .Ok(resp) {
+            if resp.status >= 200u16 && resp.status < 300u16 && resp.body.len() >= 200u64 {
+                let html = std.text.from_utf8_slice(resp.body.view_of()) ?? ""
+                let prose = extract_page_prose(html, 1600u64)
+                if prose.len() >= 120u64 {
+                    let sidx = idxs[k]
+                    let updated = sources[sidx].clone()
+                    updated.page_excerpt = prose
+                    sources[sidx] = move updated
+                    read_ok += 1u64
+                }
+            }
+        }
+    }
+    let ms = (std.perf.now_ns() - t0) / 1_000_000u64
+    (read_ok, ms)
+}
+
 priv fn build_sources_json(sources: [AiSource]) -> str {
     let out = std.bytes.Bytes.with_capacity(1024u64)
     out.push_byte('[')
@@ -166,23 +292,46 @@ priv fn build_sources_json(sources: [AiSource]) -> str {
     out.to_str() ?? "[]"
 }
 
-priv fn build_user_context(query: str, sources: [AiSource]) -> str {
-    let out = std.bytes.Bytes.with_capacity(2048u64)
-    out.push_str("Query: $query\n\nSearch results:\n")
-    for i in 0u64..sources.len {
-        out.push_str("[${sources[i].index}] ${sources[i].title} (${sources[i].domain})\n${sources[i].snippet}\n\n")
+priv fn build_user_context(job: AiJob, sources: [AiSource]) -> str {
+    let out = std.bytes.Bytes.with_capacity(6144u64)
+    if !job.today_date.is_empty() {
+        out.push_str("Today's date: ${job.today_date}\n")
     }
-    out.to_str() ?? query.clone()
+    out.push_str("Query: ${job.query}\n\n")
+    if !job.infobox_text.is_empty() {
+        out.push_str("Reference summary:\n${job.infobox_text}\n\n")
+    }
+    if sources.len > 0u64 {
+        out.push_str("Web sources:\n")
+        for i in 0u64..sources.len {
+            out.push_str("[${sources[i].index}] ${sources[i].title} (${sources[i].domain})\n")
+            if !sources[i].snippet.is_empty() {
+                out.push_str("Snippet: ${sources[i].snippet}\n")
+            }
+            if !sources[i].page_excerpt.is_empty() {
+                out.push_str("Page excerpt: ${sources[i].page_excerpt}\n")
+            }
+            out.push_byte('\n')
+        }
+    }
+    if job.discussions.len() > 0u64 {
+        out.push_str("Community discussions:\n")
+        for d in job.discussions {
+            out.push_str("- ${d.title} (${d.domain}): ${d.snippet}\n")
+        }
+        out.push_byte('\n')
+    }
+    out.to_str() ?? job.query.clone()
 }
 
-priv fn build_openai_payload(job: AiJob, sys_prompt: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(4096u64)
+priv fn build_openai_payload(job: AiJob, sources: [AiSource], sys_prompt: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(8192u64)
     out.push_str("{\"model\":")
     push_json_str(mut out, job.profile.model)
     out.push_str(",\"stream\":true,\"temperature\":${format_f64_clean(job.profile.temperature)},\"max_tokens\":${job.profile.max_tokens},\"messages\":[{\"role\":\"system\",\"content\":")
     push_json_str(mut out, sys_prompt)
     out.push_str("},{\"role\":\"user\",\"content\":")
-    push_json_str(mut out, build_user_context(job.query, job.sources.view_of()))
+    push_json_str(mut out, build_user_context(job, sources))
     out.push_byte('}')
     if !job.followup.is_empty() && !job.prev_answer.is_empty() {
         out.push_str(",{\"role\":\"assistant\",\"content\":")
@@ -195,14 +344,14 @@ priv fn build_openai_payload(job: AiJob, sys_prompt: str) -> str {
     out.to_str() ?? "{}"
 }
 
-priv fn build_anthropic_payload(job: AiJob, sys_prompt: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(4096u64)
+priv fn build_anthropic_payload(job: AiJob, sources: [AiSource], sys_prompt: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(8192u64)
     out.push_str("{\"model\":")
     push_json_str(mut out, job.profile.model)
     out.push_str(",\"stream\":true,\"max_tokens\":${job.profile.max_tokens},\"temperature\":${format_f64_clean(job.profile.temperature)},\"system\":")
     push_json_str(mut out, sys_prompt)
     out.push_str(",\"messages\":[{\"role\":\"user\",\"content\":")
-    push_json_str(mut out, build_user_context(job.query, job.sources.view_of()))
+    push_json_str(mut out, build_user_context(job, sources))
     out.push_byte('}')
     if !job.followup.is_empty() && !job.prev_answer.is_empty() {
         out.push_str(",{\"role\":\"assistant\",\"content\":")
@@ -261,17 +410,21 @@ priv fn llm_endpoint_url(profile: LlmProfile) -> (str, bool) {
 pub fn run_ai_job(
     job: AiJob,
     hub: std.sync.Shared<std.sync.Mutex<AiHub>>,
+    stats: std.sync.Shared<std.sync.Mutex<StatsRegistry>>,
     wake: http.ServerHandle,
-) needs { http.Client } {
+) needs { http.Client, std.sys.Stdio } {
     let fid = job.flight_id
     defer finish_and_wake(hub, wake, fid)
 
     if job.profile.base_url.is_empty() || job.profile.model.is_empty() {
-        let _ = push_and_wake(hub, wake, fid, "error", "{\"message\":\"No LLM configured. Open Settings to plug in your LLM endpoint and model.\"}")
+        let msg = "No LLM configured. Open Settings to plug in your LLM endpoint and model."
+        std.sync.Shared.with_mutex(stats, { mut st => st.record_ai_outcome(false, 0u64, 0u64, 0u64) })
+        log_ai_trace(job.trace_id, job.query, job.profile.model, false, 0u16, 0u64, 0u64, 0u64, 0u64, 0u64, msg)
+        let _ = push_and_wake(hub, wake, fid, "error", "{\"message\":${std.json.encode(msg)}}")
         return
     }
 
-    // 1. Immediately emit model metadata & source chips
+    // 1. Immediately emit model metadata & source chips so UI renders source citations with 0ms delay
     let meta = std.bytes.Bytes.with_capacity(256u64)
     meta.push_str("{\"model\":")
     push_json_str(mut meta, job.profile.model)
@@ -280,6 +433,16 @@ pub fn run_ai_job(
     meta.push_byte('}')
     if !push_and_wake(hub, wake, fid, "meta", meta.to_str() ?? "{}") { return }
     if !push_and_wake(hub, wake, fid, "sources", build_sources_json(job.sources.view_of())) { return }
+
+    // 2. Parallel live page reader for top 3 sources (skip on follow-ups since prev_answer already synthesized them)
+    let enriched = job.sources.clone()
+    let pages_read: u64 = 0u64
+    let fetch_ms: u64 = 0u64
+    if job.followup.is_empty() && enriched.len() > 0u64 {
+        let (pr, fms) = enrich_sources_with_pages(mut enriched)
+        pages_read = pr
+        fetch_ms = fms
+    }
 
     let sys_prompt = if !job.profile.system_prompt.is_empty() {
         job.profile.system_prompt.clone()
@@ -290,11 +453,15 @@ pub fn run_ai_job(
     }
 
     let (url, is_anth) = llm_endpoint_url(job.profile)
-    let payload = if is_anth { build_anthropic_payload(job, sys_prompt) } else { build_openai_payload(job, sys_prompt) }
+    let payload = if is_anth {
+        build_anthropic_payload(job, enriched.view_of(), sys_prompt)
+    } else {
+        build_openai_payload(job, enriched.view_of(), sys_prompt)
+    }
 
     let r0 = http.ClientRequest.post(url.clone())
         .with_json_body(payload)
-        .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 20_000u64, total_ms: 90_000u64, idle_ms: 25_000u64 })
+        .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 25_000u64, total_ms: 95_000u64, idle_ms: 25_000u64 })
     let r1 = (move r0).with_header("Accept", "text/event-stream") ?? http.ClientRequest.post(url.clone())
     let req = if !job.profile.api_key.is_empty() {
         if is_anth {
@@ -311,9 +478,13 @@ pub fn run_ai_job(
     let opened = match try { http.Client.open(req)? } {
         .Ok(o) => move o
         .Err(e) => {
+            let msg = "LLM connection failed: $e"
+            let total_ms = (std.perf.now_ns() - t0) / 1_000_000u64 + fetch_ms
+            std.sync.Shared.with_mutex(stats, { mut st => st.record_ai_outcome(false, 0u64, total_ms, pages_read) })
+            log_ai_trace(job.trace_id, job.query, job.profile.model, false, 0u16, 0u64, total_ms, fetch_ms, pages_read, 0u64, msg)
             let eb = std.bytes.Bytes.with_capacity(256u64)
             eb.push_str("{\"message\":")
-            push_json_str(mut eb, "LLM connection failed: $e")
+            push_json_str(mut eb, msg)
             eb.push_byte('}')
             let _ = push_and_wake(hub, wake, fid, "error", eb.to_str() ?? "{}")
             return
@@ -328,20 +499,24 @@ pub fn run_ai_job(
             err_buf.push_bytes(ch.data.view_of())
         }
         let err_detail = truncate_utf8(err_buf.to_str() ?? "", 200u64)
+        let msg = "LLM HTTP $status: $err_detail"
+        let total_ms = (std.perf.now_ns() - t0) / 1_000_000u64 + fetch_ms
+        std.sync.Shared.with_mutex(stats, { mut st => st.record_ai_outcome(false, 0u64, total_ms, pages_read) })
+        log_ai_trace(job.trace_id, job.query, job.profile.model, false, status, 0u64, total_ms, fetch_ms, pages_read, 0u64, msg)
         let eb = std.bytes.Bytes.with_capacity(300u64)
         eb.push_str("{\"message\":")
-        push_json_str(mut eb, "LLM HTTP $status: $err_detail")
+        push_json_str(mut eb, msg)
         eb.push_byte('}')
         let _ = push_and_wake(hub, wake, fid, "error", eb.to_str() ?? "{}")
         return
     }
 
-    // Read SSE stream line by line and push token deltas immediately!
+    // Read SSE stream line by line and push token deltas immediately
     let pending = std.bytes.Bytes.with_capacity(4096u64)
     let tokens_sent: u64 = 0u64
     let first_token_ms: u64 = 0u64
-    // Strip `<think>...</think>` reasoning blocks from thinking models (e.g. Qwen3) cleanly
     let in_think = false
+    let stream_err = ""
 
     loop {
         if std.sync.Shared.with_mutex(hub, { h => h.is_cancelled(fid) }) {
@@ -350,10 +525,11 @@ pub fn run_ai_job(
         let chunk = match try { http.Client.read_body(mut body_handle, 8192u64)? } {
             .Ok(c) => move c
             .Err(e) => {
+                stream_err = "LLM stream interrupted: $e"
                 if tokens_sent == 0u64 {
                     let eb = std.bytes.Bytes.with_capacity(256u64)
                     eb.push_str("{\"message\":")
-                    push_json_str(mut eb, "LLM stream interrupted: $e")
+                    push_json_str(mut eb, stream_err)
                     eb.push_byte('}')
                     let _ = push_and_wake(hub, wake, fid, "error", eb.to_str() ?? "{}")
                 }
@@ -362,7 +538,6 @@ pub fn run_ai_job(
         }
         if chunk.data.len() > 0u64 {
             pending.push_bytes(chunk.data.view_of())
-            // Process all complete lines in `pending`
             let full = pending.to_str() ?? ""
             let scan: u64 = 0u64
             while true {
@@ -373,7 +548,6 @@ pub fn run_ai_job(
                     let data = line[5u64..line.len()].trim()
                     if data == "[DONE]" { break }
                     if extract_llm_delta(data, is_anth) is .Some(tok) {
-                        // Filter out <think>...</think> blocks
                         let emit = tok.clone()
                         if emit.contains("<think>") {
                             in_think = true
@@ -414,9 +588,13 @@ pub fn run_ai_job(
         if chunk.done { break }
     }
 
-    let total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
-    let done_j = std.bytes.Bytes.with_capacity(128u64)
-    done_j.push_str("{\"ms\":$total_ms,\"ttft_ms\":$first_token_ms,\"chunks\":$tokens_sent,\"model\":")
+    let total_ms = (std.perf.now_ns() - t0) / 1_000_000u64 + fetch_ms
+    let ok = tokens_sent > 0u64 && stream_err.is_empty()
+    std.sync.Shared.with_mutex(stats, { mut st => st.record_ai_outcome(ok, first_token_ms, total_ms, pages_read) })
+    log_ai_trace(job.trace_id, job.query, job.profile.model, ok, status, first_token_ms, total_ms, fetch_ms, pages_read, tokens_sent, stream_err)
+
+    let done_j = std.bytes.Bytes.with_capacity(160u64)
+    done_j.push_str("{\"ms\":$total_ms,\"ttft_ms\":$first_token_ms,\"fetch_ms\":$fetch_ms,\"pages_read\":$pages_read,\"chunks\":$tokens_sent,\"model\":")
     push_json_str(mut done_j, job.profile.model)
     done_j.push_byte('}')
     let _ = push_and_wake(hub, wake, fid, "done", done_j.to_str() ?? "{}")
@@ -456,11 +634,11 @@ pub fn test_llm_profile(profile: LlmProfile) -> (bool, str, u64) needs { http.Cl
     match try { http.Client.execute(req)? } {
         .Ok(resp) => {
             let ms = (std.perf.now_ns() - t0) / 1_000_000u64
-            if resp.is_ok() {
-                (true, "Connected (${resp.status}) in ${ms}ms", ms)
+            if resp.status >= 200u16 && resp.status < 300u16 {
+                (true, "Connected (${profile.model})", ms)
             } else {
-                let msg = truncate_utf8(std.text.from_utf8_slice(resp.bytes()) ?? "", 180u64)
-                (false, "HTTP ${resp.status}: $msg", ms)
+                let body = truncate_utf8(std.text.from_utf8_slice(resp.body.view_of()) ?? "", 160u64)
+                (false, "HTTP ${resp.status}: $body", ms)
             }
         }
         .Err(e) => {

@@ -120,12 +120,28 @@ priv fn mint_sid(query: str, now_ns: u64) -> str {
     h[0u64..16u64].clone()
 }
 
-/// Core search execution: bangs -> instant answers -> cache -> parallel engines -> RRF + Kagi Shield -> GPU rerank.
+priv fn format_utc_date(now_s: i64) -> str {
+    let z = (now_s / 86400i64) + 719468i64
+    let era = if z >= 0i64 { z / 146097i64 } else { (z - 146096i64) / 146097i64 }
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y0 = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let d = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m = mp + (if mp < 10i64 { 3i64 } else { -9i64 })
+    let y = y0 + (if m <= 2i64 { 1i64 } else { 0i64 })
+    let ms = if m < 10i64 { "0$m" } else { "$m" }
+    let ds = if d < 10i64 { "0$d" } else { "$d" }
+    "$y-$ms-$ds"
+}
+
+/// Core search execution: bangs -> instant answers -> cache -> parallel engines -> RRF + domain rules -> optional rerank.
 pub fn run_search(
     state: AppState,
     move q: SearchQuery,
     now_s: i64,
-) -> Result<SearchResponse, str> needs { http.Client, std.sys.Clock, std.sys.Random } {
+) -> Result<SearchResponse, str> needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let t0 = std.perf.now_ns()
     let (settings, rules, lenses, custom_bangs) = std.sync.Shared.with_mutex(state.store, { st =>
         (st.settings.clone(), st.rules.clone(), st.lenses.clone(), st.custom_bangs.clone())
@@ -191,6 +207,8 @@ pub fn run_search(
             out.answers = answers
             out.total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
             out.auto_ai = should_auto_ai(q.clean, settings.ai_mode, q.force_ai, out.answers.len() > 0u64)
+            std.sync.Shared.with_mutex(state.stats, { mut st => st.record_search_latency(out.total_ms) })
+            log_search_trace(out.sid, out.query, out.category.as_str(), out.page, out.total_ms, true, out.results.len(), out.discussions.len(), 0u32, 0u32)
             return .Ok(out)
         }
     }
@@ -246,6 +264,14 @@ pub fn run_search(
     let sid = mint_sid(q.clean, t0)
     let auto_ai = q.category == Category.General && should_auto_ai(q.clean, settings.ai_mode, q.force_ai, answers.len() > 0u64)
 
+    let eng_ok: u32 = 0u32
+    let eng_err: u32 = 0u32
+    for tm in batch.timings {
+        if tm.ok { eng_ok += 1u32 } else { eng_err += 1u32 }
+    }
+    std.sync.Shared.with_mutex(state.stats, { mut st => st.record_search_latency(total_ms) })
+    log_search_trace(sid, q.clean, q.category.as_str(), q.page, total_ms, false, ranked.len(), clean_discussions.len(), eng_ok, eng_err)
+
     let resp = SearchResponse {
         sid,
         query: q.clean,
@@ -297,13 +323,27 @@ priv fn settings_bundle_json(store: std.sync.Shared<std.sync.Mutex<Store>>) -> s
     })
 }
 
-priv fn resolve_llm_profile(st: Store, requested_id: str) -> Option<LlmProfile> {
+priv fn resolve_llm_profile(st: Store, cfg: BootConfig, requested_id: str) -> Option<LlmProfile> {
+    let chosen: Option<LlmProfile> = .None
     if !requested_id.is_empty() {
         for p in st.llm_profiles {
-            if p.id == requested_id { return .Some(p.clone()) }
+            if p.id == requested_id { chosen = .Some(p.clone()); break }
         }
     }
-    st.active_llm()
+    if chosen.is_none() {
+        chosen = st.active_llm()
+    }
+    match chosen {
+        .Some(p) => {
+            let fixed = p
+            // Runtime self-heal: never send empty or masked ("••••••••") key to the configured gateway
+            if is_masked_api_key(fixed.api_key) && !cfg.llm_api_key.is_empty() && (fixed.base_url.contains("agentgateway") || fixed.base_url == cfg.llm_base_url) {
+                fixed.api_key = cfg.llm_api_key.clone()
+            }
+            .Some(fixed)
+        }
+        .None => .None
+    }
 }
 
 priv fn handle_worker_route(
@@ -311,7 +351,7 @@ priv fn handle_worker_route(
     meta: http.RequestMeta,
     req: http.Request,
     now_s: i64,
-) -> http.Outcome needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+) -> http.Outcome needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     match meta.route_id {
         R_SEARCH => {
             let (settings, lenses, profiles, custom_bangs) = std.sync.Shared.with_mutex(state.store, { st =>
@@ -387,7 +427,12 @@ priv fn handle_worker_route(
                     http.Outcome.Reply(json_resp(200u16, "{\"redirect\":${std.json.encode(redirect_url)}}"))
                 }
                 .Ok(resp) => {
-                    http.Outcome.Reply(json_resp(200u16, render_rich_api_json(state.cfg, resp)))
+                    let st_hdr = if resp.from_cache { "cache;dur=${resp.total_ms}, total;dur=${resp.total_ms}" } else { "engines;dur=${resp.total_ms}, total;dur=${resp.total_ms}" }
+                    http.Outcome.Reply(
+                        json_resp(200u16, render_rich_api_json(state.cfg, resp))
+                            .with_header("Server-Timing", st_hdr)
+                            .with_header("X-Trace-Id", resp.sid)
+                    )
                 }
             }
         }
@@ -508,7 +553,7 @@ priv fn handle_worker_route(
         R_AI_TEST => {
             let cur = std.json.Cursor.new(req.body_bytes())
             let id = try { cur.str_or("id", "")? } catch { _ => "" }
-            let prof_opt = std.sync.Shared.with_mutex(state.store, { st => resolve_llm_profile(st, id) })
+            let prof_opt = std.sync.Shared.with_mutex(state.store, { st => resolve_llm_profile(st, state.cfg, id) })
             match prof_opt {
                 .Some(prof) => {
                     let (ok, msg, ms) = test_llm_profile(prof)
@@ -526,7 +571,7 @@ priv fn handle_worker_route(
 }
 
 /// Concurrent worker-pool handler for blocking network / SQLite routes.
-pub layer SearchWorker(state: AppState): http.WorkerHandler needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+pub layer SearchWorker(state: AppState): http.WorkerHandler needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let now_s = std.sys.Clock.wall().ns / 1_000_000_000i64
         handle_worker_route(state, meta, req, now_s)
@@ -559,8 +604,10 @@ priv fn dispatch_ai_stream(
         llm_id = params.lookup("llm_id") ?? ""
     }
 
-    // Grab grounded sources from the cached search response by `sid` (instant, zero re-fetch!)
+    // Grab grounded sources, infobox, and discussions from cached search response by `sid`
     let sources: Vec<AiSource> = []
+    let discussions: Vec<AiSource> = []
+    let infobox_text = ""
     if !sid.is_empty() {
         if std.sync.Shared.with_mutex(state.cache, { c => c.get_by_sid(sid, now_s) }) is .Some(sr) {
             if query.is_empty() { query = sr.query.clone() }
@@ -575,11 +622,30 @@ priv fn dispatch_ai_stream(
                     snippet: r.content.clone(),
                 })
             }
+            let dn = std.num.min(sr.discussions.len(), 3u64)
+            for i in 0u64..dn {
+                let d = sr.discussions[i]
+                discussions.push(AiSource {
+                    index: (i + 1u64).to_u32(),
+                    title: d.title.clone(),
+                    url: d.url.clone(),
+                    domain: d.domain.clone(),
+                    snippet: d.content.clone(),
+                })
+            }
+            if sr.infobox is .Some(ib) {
+                let ibb = std.bytes.Bytes.with_capacity(512u64)
+                ibb.push_str("${ib.title}: ${ib.content}")
+                for f in ib.facts {
+                    ibb.push_str(" | ${f.0}: ${f.1}")
+                }
+                infobox_text = ibb.to_str() ?? ""
+            }
         }
     }
 
     let (profile_opt, custom_sys) = std.sync.Shared.with_mutex(state.store, { st =>
-        (resolve_llm_profile(st, llm_id), st.settings.custom_system_prompt.clone())
+        (resolve_llm_profile(st, state.cfg, llm_id), st.settings.custom_system_prompt.clone())
     })
     let profile = match profile_opt {
         .Some(p) => p
@@ -590,12 +656,17 @@ priv fn dispatch_ai_stream(
     let fid = meta.request_id
     std.sync.Shared.with_mutex(state.ai_hub, { mut h => h.register(fid) })
 
+    let trace_id = if !sid.is_empty() { sid } else { "ai-$fid" }
     let job = AiJob {
         flight_id: fid,
+        trace_id,
+        today_date: format_utc_date(now_s),
         query,
         followup,
         prev_answer,
+        infobox_text,
         sources,
+        discussions,
         profile,
         custom_system_prompt: custom_sys,
     }
@@ -689,14 +760,14 @@ pub layer SearchExchange(state: AppState): http.Exchange needs { std.sys.Clock }
                 http.Outcome.Reply(
                     http.Response.text(200u16, APP_CSS.clone())
                         .with_content_type("text/css; charset=utf-8")
-                        .with_header("Cache-Control", "public, max-age=3600")
+                        .with_header("Cache-Control", "public, max-age=31536000, immutable")
                 )
             }
             R_APP_JS => {
                 http.Outcome.Reply(
                     http.Response.text(200u16, APP_JS.clone())
                         .with_content_type("application/javascript; charset=utf-8")
-                        .with_header("Cache-Control", "public, max-age=3600")
+                        .with_header("Cache-Control", "public, max-age=31536000, immutable")
                 )
             }
             R_AI_GET | R_AI_POST => {

@@ -310,3 +310,46 @@ test "v0.2.0 Serper, OpenAlex parsers and rich API JSON renderer" {
     assert js.contains("\"discussions\":[")
     assert js.contains("reddit.com")
 }
+
+test "v0.2.1 masked LLM API key preservation, self-healing, page prose, and telemetry" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("search-v021-")?
+        defer { tmp.close() ?? () }
+        let cfg = BootConfig {
+            data_dir: tmp.path().clone(),
+            llm_base_url: "http://agentgateway.ai.svc.cluster.local:8080/v1",
+            llm_api_key: "secret-real-token-123",
+            llm_model: "gemini/gemini-4-hydrogen",
+        }
+        let st = Store.open(cfg)
+        assert st.active_llm() is .Some(p0) && p0.api_key == "secret-real-token-123" && p0.model == "gemini/gemini-4-hydrogen"
+
+        // Upsert with masked sentinel must NOT clobber the real API key
+        let edited = st.active_llm() ?? LlmProfile { id: "default", name: "x", base_url: "", model: "" }
+        edited.name = "renamed-hydrogen"
+        edited.api_key = "••••••••"
+        st.upsert_llm_profile(edited)
+        assert st.active_llm() is .Some(p1) && p1.api_key == "secret-real-token-123" && p1.name == "renamed-hydrogen"
+
+        // Reopen with updated env model syncs default model and heals key
+        let cfg2 = cfg.clone()
+        cfg2.llm_model = "anthropic/claude-sonnet-5-6"
+        let st2 = Store.open(cfg2)
+        assert st2.active_llm() is .Some(p2) && p2.model == "anthropic/claude-sonnet-5-6" && p2.api_key == "secret-real-token-123"
+    }
+
+    let html = "<html><head><style>.x{color:red}</style><script>alert(1)</script></head><body><nav>Home Menu</nav><main><h1>Krakow</h1><p>Krakow is in &amp; near southern Poland.</p></main><footer>Copyright</footer></body></html>"
+    let prose = extract_page_prose(html, 500u64)
+    assert prose.contains("Krakow is in & near southern Poland.")
+    assert !prose.contains("alert(1)")
+    assert !prose.contains("Home Menu")
+    assert !prose.contains("Copyright")
+
+    let sr = StatsRegistry.new(1000i64)
+    sr.record_search_latency(42u64)
+    sr.record_ai_outcome(true, 310u64, 1800u64, 3u64)
+    let prom = sr.to_prometheus(1010i64)
+    assert prom.contains("search_request_duration_ms_bucket{le=\"50\"} 1")
+    assert prom.contains("search_ai_ttft_ms_sum 310")
+    assert prom.contains("search_ai_pages_read_total 3")
+}

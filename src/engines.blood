@@ -169,7 +169,7 @@ pub fn execute_engines(
     timeout_ms: u64,
     stats: std.sync.Shared<std.sync.Mutex<StatsRegistry>>,
     now_s: i64,
-) -> EngineBatchOutput needs { http.Client } {
+) -> EngineBatchOutput needs { http.Client, std.sys.Stdio } {
     let slots: Vec<DispatchSlot> = []
     let eff_lang = if q.lang != "all" {
         q.lang.clone()
@@ -271,11 +271,11 @@ pub fn execute_engines(
                     let wlang = if is_pl { "pl" } else { "en" }
                     let slug = url_encode(core_q.replace(" ", "_"))
                     let u = "https://$wlang.wikipedia.org/api/rest_v1/page/summary/$slug"
-                    slots.push(DispatchSlot { engine: "wiki_summary", kind: "wiki_summary", req: build_get(u, BOT_UA, al, 1300u64, 131_072u64) })
+                    slots.push(DispatchSlot { engine: "wiki_summary", kind: "wiki_summary", req: build_get(u, BOT_UA, al, 900u64, 131_072u64) })
                 }
                 if (allowed.lookup("ddg_ia") ?? true) && core_words.len() <= 5u64 {
                     let u = "https://api.duckduckgo.com/?q=${url_encode(core_q)}&format=json&no_html=1&skip_disambig=1"
-                    slots.push(DispatchSlot { engine: "ddg_ia", kind: "ddg_ia", req: build_get(u, BOT_UA, al, 1200u64, 262_144u64) })
+                    slots.push(DispatchSlot { engine: "ddg_ia", kind: "ddg_ia", req: build_get(u, BOT_UA, al, 850u64, 262_144u64) })
                 }
 
                 let dev_mode = is_dev_query(q.clean) || q.lens == "dev" || q.lens == "homelab"
@@ -440,6 +440,7 @@ pub fn execute_engines(
                     let msg = "HTTP ${resp.status}"
                     timings.push(EngineTiming { name: eng.clone(), ms: batch_ms, count: 0u32, ok: false, error: msg.clone() })
                     std.sync.Shared.with_mutex(stats, { mut st => st.record_err(eng, batch_ms, msg, now_s) })
+                    log_engine_error(eng, batch_ms, resp.status, msg)
                 }
             }
             .Err(e) => {
@@ -447,6 +448,7 @@ pub fn execute_engines(
                 timings.push(EngineTiming { name: eng.clone(), ms: batch_ms, count: 0u32, ok: false, error: msg.clone() })
                 if kind != "wiki_summary" {
                     std.sync.Shared.with_mutex(stats, { mut st => st.record_err(eng, batch_ms, msg, now_s) })
+                    log_engine_error(eng, batch_ms, 0u16, msg)
                 }
             }
         }

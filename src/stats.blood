@@ -1,4 +1,4 @@
-/// Per-engine circuit breaker, latency metrics, and Prometheus /stats exporter.
+/// Per-engine circuit breaker, latency histograms, structured JSON trace logging, and Prometheus /stats exporter.
 namespace search
 
 pub struct EngineHealth {
@@ -19,8 +19,22 @@ pub struct StatsRegistry {
     pub total_searches: u64 = 0u64
     pub cache_hits: u64 = 0u64
     pub ai_requests: u64 = 0u64
+    pub ai_errors: u64 = 0u64
+    pub ai_ttft_sum_ms: u64 = 0u64
+    pub ai_ttft_count: u64 = 0u64
+    pub ai_total_sum_ms: u64 = 0u64
+    pub ai_pages_read: u64 = 0u64
     pub bang_redirects: u64 = 0u64
     pub instant_hits: u64 = 0u64
+    // Latency histogram buckets (cumulative on export): <=10, <=50, <=250, <=500, <=1000, <=2000, >2000
+    pub lat_b10: u64 = 0u64
+    pub lat_b50: u64 = 0u64
+    pub lat_b250: u64 = 0u64
+    pub lat_b500: u64 = 0u64
+    pub lat_b1000: u64 = 0u64
+    pub lat_b2000: u64 = 0u64
+    pub lat_binf: u64 = 0u64
+    pub lat_sum_ms: u64 = 0u64
     pub engines: Map<str, EngineHealth>
 }
 
@@ -35,6 +49,28 @@ pub fn StatsRegistry.is_allowed(s: StatsRegistry, engine: str, now_s: i64) -> bo
     match s.engines.get_view(engine) {
         .Some(h) => now_s >= h.circuit_open_until_s
         .None => true
+    }
+}
+
+pub fn StatsRegistry.record_search_latency(mut s: StatsRegistry, ms: u64) {
+    s.lat_sum_ms += ms
+    if ms <= 10u64 { s.lat_b10 += 1u64 }
+    if ms <= 50u64 { s.lat_b50 += 1u64 }
+    if ms <= 250u64 { s.lat_b250 += 1u64 }
+    if ms <= 500u64 { s.lat_b500 += 1u64 }
+    if ms <= 1000u64 { s.lat_b1000 += 1u64 }
+    if ms <= 2000u64 { s.lat_b2000 += 1u64 }
+    s.lat_binf += 1u64
+}
+
+pub fn StatsRegistry.record_ai_outcome(mut s: StatsRegistry, ok: bool, ttft_ms: u64, total_ms: u64, pages_read: u64) {
+    s.ai_pages_read += pages_read
+    s.ai_total_sum_ms += total_ms
+    if !ok {
+        s.ai_errors += 1u64
+    } else if ttft_ms > 0u64 {
+        s.ai_ttft_sum_ms += ttft_ms
+        s.ai_ttft_count += 1u64
     }
 }
 
@@ -78,7 +114,9 @@ pub fn StatsRegistry.record_err(mut s: StatsRegistry, engine: str, ms: u64, err:
 pub fn StatsRegistry.to_json(s: StatsRegistry, now_s: i64) -> str {
     let out = std.bytes.Bytes.with_capacity(2048u64)
     let up = if now_s >= s.boot_time_s { now_s - s.boot_time_s } else { 0i64 }
-    out.push_str("{\"status\":\"ok\",\"uptime_s\":$up,\"searches\":${s.total_searches},\"cache_hits\":${s.cache_hits},\"ai_requests\":${s.ai_requests},\"bang_redirects\":${s.bang_redirects},\"instant_hits\":${s.instant_hits},\"engines\":[")
+    let avg_ttft = if s.ai_ttft_count > 0u64 { s.ai_ttft_sum_ms / s.ai_ttft_count } else { 0u64 }
+    let avg_search = if s.lat_binf > 0u64 { s.lat_sum_ms / s.lat_binf } else { 0u64 }
+    out.push_str("{\"status\":\"ok\",\"uptime_s\":$up,\"searches\":${s.total_searches},\"cache_hits\":${s.cache_hits},\"avg_search_ms\":$avg_search,\"ai_requests\":${s.ai_requests},\"ai_errors\":${s.ai_errors},\"ai_avg_ttft_ms\":$avg_ttft,\"ai_pages_read\":${s.ai_pages_read},\"bang_redirects\":${s.bang_redirects},\"instant_hits\":${s.instant_hits},\"engines\":[")
     let keys = s.engines.keys_view()
     let first = true
     for i in 0u64..keys.len {
@@ -99,16 +137,37 @@ pub fn StatsRegistry.to_json(s: StatsRegistry, now_s: i64) -> str {
 }
 
 pub fn StatsRegistry.to_prometheus(s: StatsRegistry, now_s: i64) -> str {
-    let out = std.bytes.Bytes.with_capacity(2048u64)
+    let out = std.bytes.Bytes.with_capacity(4096u64)
     out.push_str("# HELP search_queries_total Total search requests handled\n")
     out.push_str("# TYPE search_queries_total counter\n")
     out.push_str("search_queries_total ${s.total_searches}\n")
     out.push_str("# HELP search_cache_hits_total Search result cache hits\n")
     out.push_str("# TYPE search_cache_hits_total counter\n")
     out.push_str("search_cache_hits_total ${s.cache_hits}\n")
+    out.push_str("# HELP search_request_duration_ms Search latency histogram in milliseconds\n")
+    out.push_str("# TYPE search_request_duration_ms histogram\n")
+    out.push_str("search_request_duration_ms_bucket{le=\"10\"} ${s.lat_b10}\n")
+    out.push_str("search_request_duration_ms_bucket{le=\"50\"} ${s.lat_b50}\n")
+    out.push_str("search_request_duration_ms_bucket{le=\"250\"} ${s.lat_b250}\n")
+    out.push_str("search_request_duration_ms_bucket{le=\"500\"} ${s.lat_b500}\n")
+    out.push_str("search_request_duration_ms_bucket{le=\"1000\"} ${s.lat_b1000}\n")
+    out.push_str("search_request_duration_ms_bucket{le=\"2000\"} ${s.lat_b2000}\n")
+    out.push_str("search_request_duration_ms_bucket{le=\"+Inf\"} ${s.lat_binf}\n")
+    out.push_str("search_request_duration_ms_sum ${s.lat_sum_ms}\n")
+    out.push_str("search_request_duration_ms_count ${s.lat_binf}\n")
     out.push_str("# HELP search_ai_requests_total AI Overview requests\n")
     out.push_str("# TYPE search_ai_requests_total counter\n")
     out.push_str("search_ai_requests_total ${s.ai_requests}\n")
+    out.push_str("# HELP search_ai_errors_total AI Overview errors\n")
+    out.push_str("# TYPE search_ai_errors_total counter\n")
+    out.push_str("search_ai_errors_total ${s.ai_errors}\n")
+    out.push_str("# HELP search_ai_ttft_ms_sum Cumulative AI time to first token in milliseconds\n")
+    out.push_str("# TYPE search_ai_ttft_ms_sum counter\n")
+    out.push_str("search_ai_ttft_ms_sum ${s.ai_ttft_sum_ms}\n")
+    out.push_str("search_ai_ttft_ms_count ${s.ai_ttft_count}\n")
+    out.push_str("# HELP search_ai_pages_read_total Web pages fetched for AI grounding\n")
+    out.push_str("# TYPE search_ai_pages_read_total counter\n")
+    out.push_str("search_ai_pages_read_total ${s.ai_pages_read}\n")
     out.push_str("# HELP search_bang_redirects_total Bang redirects\n")
     out.push_str("# TYPE search_bang_redirects_total counter\n")
     out.push_str("search_bang_redirects_total ${s.bang_redirects}\n")
@@ -126,4 +185,66 @@ pub fn StatsRegistry.to_prometheus(s: StatsRegistry, now_s: i64) -> str {
         }
     }
     out.to_str() ?? ""
+}
+
+// ---------- Structured JSON trace logs (ingested by VictoriaLogs) ----------
+
+pub fn log_search_trace(
+    trace_id: str,
+    query: str,
+    category: str,
+    page: u32,
+    total_ms: u64,
+    cache_hit: bool,
+    results: u64,
+    discussions: u64,
+    engines_ok: u32,
+    engines_err: u32,
+) needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.with_capacity(320u64)
+    b.push_str("{\"level\":\"info\",\"event\":\"search\",\"trace_id\":")
+    push_json_str(mut b, trace_id)
+    b.push_str(",\"q\":")
+    push_json_str(mut b, truncate_utf8(query, 120u64))
+    b.push_str(",\"cat\":")
+    push_json_str(mut b, category)
+    b.push_str(",\"page\":$page,\"ms\":$total_ms,\"cache_hit\":$cache_hit,\"results\":$results,\"discussions\":$discussions,\"engines_ok\":$engines_ok,\"engines_err\":$engines_err}")
+    std.sys.Stdio.eprintln(b.to_str() ?? "")
+}
+
+pub fn log_engine_error(engine: str, ms: u64, status: u16, err: str) needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    b.push_str("{\"level\":\"warn\",\"event\":\"engine_error\",\"engine\":")
+    push_json_str(mut b, engine)
+    b.push_str(",\"ms\":$ms,\"status\":$status,\"error\":")
+    push_json_str(mut b, truncate_utf8(err, 180u64))
+    b.push_byte('}')
+    std.sys.Stdio.eprintln(b.to_str() ?? "")
+}
+
+pub fn log_ai_trace(
+    trace_id: str,
+    query: str,
+    model: str,
+    ok: bool,
+    status: u16,
+    ttft_ms: u64,
+    total_ms: u64,
+    fetch_ms: u64,
+    pages_read: u64,
+    chunks: u64,
+    err: str,
+) needs { std.sys.Stdio } {
+    let lvl = if ok { "info" } else { "error" }
+    let b = std.bytes.Bytes.with_capacity(384u64)
+    b.push_str("{\"level\":\"$lvl\",\"event\":\"ai_overview\",\"trace_id\":")
+    push_json_str(mut b, trace_id)
+    b.push_str(",\"q\":")
+    push_json_str(mut b, truncate_utf8(query, 120u64))
+    b.push_str(",\"model\":")
+    push_json_str(mut b, model)
+    b.push_str(",\"ok\":$ok,\"status\":$status,\"ttft_ms\":$ttft_ms,\"total_ms\":$total_ms,\"fetch_ms\":$fetch_ms,\"pages_read\":$pages_read,\"chunks\":$chunks,\"error\":")
+    push_json_str(mut b, truncate_utf8(err, 180u64))
+    b.push_byte('}')
+    std.sys.Stdio.eprintln(b.to_str() ?? "")
 }

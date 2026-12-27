@@ -117,8 +117,10 @@ html, body {
   min-height: 100vh;
 }
 a { color: var(--ctp-blue); text-decoration: none; }
-a:visited { color: var(--ctp-mauve); }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.res-title a:visited { color: var(--ctp-mauve); }
+.tab-item:visited { color: var(--ctp-subtext0); }
+.tab-item.active:visited { color: var(--ctp-text); }
 button, input, select, textarea { font-family: inherit; color: inherit; }
 
 /* Home */
@@ -386,6 +388,15 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   font-family: var(--mono); font-size: 0.82rem; margin: 0.55rem 0;
 }
 .ai-body pre code { background: transparent; padding: 0; }
+.ai-body table {
+  width: 100%; border-collapse: collapse; margin: 0.6rem 0;
+  font-size: 0.85rem; overflow-x: auto; display: block;
+}
+.ai-body th, .ai-body td {
+  padding: 0.42rem 0.65rem; text-align: left;
+  border-bottom: 1px solid var(--ctp-surface0);
+}
+.ai-body th { font-weight: 600; color: var(--ctp-subtext1); background: var(--ctp-mantle); }
 .ai-caret {
   display: inline-block; width: 2px; height: 0.95em;
   background: var(--accent); vertical-align: -2px; margin-left: 2px;
@@ -434,6 +445,8 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   border-radius: 9px;
   border-left: 2px solid transparent;
   transition: background-color 100ms ease;
+  content-visibility: auto;
+  contain-intrinsic-size: 96px;
 }
 .result.selected {
   background: var(--hover-bg);
@@ -586,7 +599,12 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 
 /* Buttons & Pager */
-.pager { display: flex; gap: 0.6rem; align-items: center; margin-top: 1.6rem; }
+.scroll-sentinel { min-height: 1px; margin-top: 0.75rem; }
+.scroll-more { margin-top: 0.65rem; }
+.scroll-end {
+  text-align: center; padding: 1.2rem 0 0.4rem;
+  font-size: 0.78rem; color: var(--ctp-overlay1);
+}
 .btn {
   display: inline-flex; align-items: center; gap: 0.4rem;
   padding: 0.44rem 0.92rem; border-radius: 9px;
@@ -681,18 +699,24 @@ pub const APP_JS: str = r##"(() => {
   let curState = window.__SEARCH_BOOT__ || null;
   let aiEs = null, aiAbort = null;
   let lbItems = [], lbIdx = -1;
+  let scrollObserver = null;
+  let loadingMore = false;
 
-  const cacheKey = (st) => [st.q || "", st.cat || "general", st.lang || "all", st.time || "", st.lens || "", st.page || 1].join("|");
-  const buildSearchUrl = (st, api = false) => {
+  // One cache entry per (query, category, lang, time, lens) holding all infinite-scrolled pages
+  const cacheKey = (st) => [st.q || "", st.cat || "general", st.lang || "all", st.time || "", st.lens || ""].join("|");
+  const buildSearchUrl = (st, api = false, pageOverride = null) => {
     const p = new URLSearchParams();
     p.set("q", st.q || "");
     if (st.cat && st.cat !== "general") p.set("categories", st.cat);
     if (st.lang && st.lang !== "all") p.set("language", st.lang);
     if (st.time) p.set("time_range", st.time);
     if (st.lens) p.set("lens", st.lens);
-    if (st.page && st.page > 1) p.set("pageno", String(st.page));
+    const pg = pageOverride ?? st.page ?? 1;
+    if (api && pg > 1) p.set("pageno", String(pg));
     return (api ? "/api/search?" : "/search?") + p.toString();
   };
+  const canInfiniteScroll = (cat) => cat === "general" || cat === "images" || cat === "videos";
+  const normUrlKey = (u) => String(u || "").toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "");
 
   // ---------- Query-term snippet highlighter ----------
   function highlightSnippet(text, query) {
@@ -728,19 +752,41 @@ pub const APP_JS: str = r##"(() => {
       return s;
     };
     const lines = raw.split(/\r?\n/);
-    let html = "", inUl = false, inOl = false;
-    const close = () => { if (inUl) { html += "</ul>"; inUl = false; } if (inOl) { html += "</ol>"; inOl = false; } };
+    let html = "", inUl = false, inOl = false, inTable = false, tableHeadDone = false;
+    const close = () => {
+      if (inUl) { html += "</ul>"; inUl = false; }
+      if (inOl) { html += "</ol>"; inOl = false; }
+      if (inTable) { html += "</tbody></table>"; inTable = false; tableHeadDone = false; }
+    };
     for (const line of lines) {
       const mBlk = line.match(/^\u0000BLK(\d+)\u0000$/);
       if (mBlk) { close(); html += blocks[Number(mBlk[1])]; continue; }
       const t = line.trim();
       if (!t) { close(); continue; }
+      if (t.startsWith("|") && t.endsWith("|") && t.length > 2) {
+        if (inUl) { html += "</ul>"; inUl = false; }
+        if (inOl) { html += "</ol>"; inOl = false; }
+        const cells = t.slice(1, -1).split("|").map(c => c.trim());
+        if (cells.every(c => /^:?-{2,}:?$/.test(c))) {
+          tableHeadDone = true;
+          continue;
+        }
+        if (!inTable) {
+          html += `<table><thead><tr>${cells.map(c => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>`;
+          inTable = true;
+          continue;
+        }
+        html += `<tr>${cells.map(c => `<td>${inline(c)}</td>`).join("")}</tr>`;
+        continue;
+      }
       if (/^[-*]\s+/.test(t)) {
         if (inOl) { html += "</ol>"; inOl = false; }
+        if (inTable) { html += "</tbody></table>"; inTable = false; tableHeadDone = false; }
         if (!inUl) { html += "<ul>"; inUl = true; }
         html += `<li>${inline(t.replace(/^[-*]\s+/, ""))}</li>`;
       } else if (/^\d+\.\s+/.test(t)) {
         if (inUl) { html += "</ul>"; inUl = false; }
+        if (inTable) { html += "</tbody></table>"; inTable = false; tableHeadDone = false; }
         if (!inOl) { html += "<ol>"; inOl = true; }
         html += `<li>${inline(t.replace(/^\d+\.\s+/, ""))}</li>`;
       } else if (/^#{1,3}\s+/.test(t)) {
@@ -796,10 +842,65 @@ pub const APP_JS: str = r##"(() => {
     }</div></section>`;
   }
 
+  function renderWebResultCard(r, query, targetAttr, showEng) {
+    const act = r.domain_action || "normal";
+    const cls = (act === "lower" ? " lowered" : "");
+    const hasRule = act !== "normal" ? " has-rule" : "";
+    return `<article class="result${cls}" data-domain="${esc(r.domain)}">
+      <div class="res-url-row">
+        <span class="res-fav"><img loading="lazy" src="/proxy/favicon?domain=${encodeURIComponent(r.domain)}" alt=""></span>
+        <span class="res-url">${esc(r.display_url || r.domain)}</span>
+        ${act === "pin" ? '<span class="res-pin">Pinned</span>' : ""}
+        <button class="shield-btn act-${esc(act)}${hasRule}" type="button" data-domain="${esc(r.domain)}" data-action="${esc(act)}" title="Domain ranking">${ICON_SHIELD}</button>
+      </div>
+      <h3 class="res-title"><a href="${esc(r.url)}"${targetAttr}>${esc(r.title)}</a></h3>
+      ${r.content ? `<p class="res-snippet">${highlightSnippet(r.content, query)}</p>` : ""}
+      ${(r.meta_badge || r.author || r.published_date || showEng) ? `<div class="res-meta">
+        ${r.meta_badge ? `<span>${esc(r.meta_badge)}</span>` : ""}
+        ${r.author ? `<span>${esc(r.author)}</span>` : ""}
+        ${r.published_date ? `<span>${esc(r.published_date)}</span>` : ""}
+        ${showEng && r.engines ? `<span>${esc(r.engines.join(" · "))}</span>` : ""}
+      </div>` : ""}
+    </article>`;
+  }
+
+  function renderImgCard(r, i) {
+    return `<div class="img-card" data-lbi="${i}">
+      <div class="img-thumb-wrap"><img loading="lazy" src="${esc(r.thumb_proxy || r.img_proxy)}" alt="${esc(r.title)}"></div>
+      <div class="img-cap"><div class="img-cap-t">${esc(r.title)}</div><div class="img-cap-d">${esc(r.domain)}</div></div>
+    </div>`;
+  }
+
+  function renderVidCard(r, targetAttr) {
+    return `<a class="vid-card" href="${esc(r.url)}"${targetAttr}>
+      <div class="vid-thumb">
+        ${r.thumb_proxy ? `<img loading="lazy" src="${esc(r.thumb_proxy)}" alt="">` : ""}
+        ${r.duration ? `<span class="vid-dur">${esc(r.duration)}</span>` : ""}
+      </div>
+      <div class="vid-title">${esc(r.title)}</div>
+      <div class="vid-dom">${esc(r.domain)}</div>
+    </a>`;
+  }
+
+  function initCacheEntryMeta(data, cat) {
+    if (!data.__seen) {
+      data.__seen = new Set((data.results || []).map(r => normUrlKey(r.url || r.img_url)));
+    }
+    if (!data.__page) data.__page = 1;
+    if (data.__hasMore === undefined) {
+      data.__hasMore = canInfiniteScroll(cat) && (data.results || []).length >= 5;
+    }
+    return data;
+  }
+
   function renderResultsPayload(data, st) {
     const shell = $("#results-shell");
     if (!shell) return;
+    if (scrollObserver) { scrollObserver.disconnect(); scrollObserver = null; }
+    loadingMore = false;
+
     const cat = st.cat || "general";
+    initCacheEntryMeta(data, cat);
     const wide = cat === "images" || cat === "videos" || cat === "map";
     shell.classList.toggle("wide", wide);
 
@@ -813,7 +914,6 @@ pub const APP_JS: str = r##"(() => {
     const aiTrigger = $("#ai-trigger");
     if (aiTrigger) aiTrigger.style.display = (cat === "general" && st.q) ? "inline-flex" : "none";
 
-    const mainCol = $("#main-col");
     const sideCol = $("#side-col");
     const instHtml = renderInstantAnswers(data.answers, targetAttr);
 
@@ -843,23 +943,9 @@ pub const APP_JS: str = r##"(() => {
       bodyHtml = `<div class="empty-state">No results for <strong>${esc(st.q)}</strong>.</div>`;
     } else if (cat === "images") {
       lbItems = data.results;
-      bodyHtml = `<div class="img-grid fade-in">${data.results.map((r, i) => `
-        <div class="img-card" data-lbi="${i}">
-          <div class="img-thumb-wrap"><img loading="lazy" src="${esc(r.thumb_proxy || r.img_proxy)}" alt="${esc(r.title)}"></div>
-          <div class="img-cap"><div class="img-cap-t">${esc(r.title)}</div><div class="img-cap-d">${esc(r.domain)}</div></div>
-        </div>
-      `).join("")}</div>`;
+      bodyHtml = `<div id="results-list" class="img-grid fade-in">${data.results.map((r, i) => renderImgCard(r, i)).join("")}</div>`;
     } else if (cat === "videos") {
-      bodyHtml = `<div class="vid-grid fade-in">${data.results.map(r => `
-        <a class="vid-card" href="${esc(r.url)}"${targetAttr}>
-          <div class="vid-thumb">
-            ${r.thumb_proxy ? `<img loading="lazy" src="${esc(r.thumb_proxy)}" alt="">` : ""}
-            ${r.duration ? `<span class="vid-dur">${esc(r.duration)}</span>` : ""}
-          </div>
-          <div class="vid-title">${esc(r.title)}</div>
-          <div class="vid-dom">${esc(r.domain)}</div>
-        </a>
-      `).join("")}</div>`;
+      bodyHtml = `<div id="results-list" class="vid-grid fade-in">${data.results.map(r => renderVidCard(r, targetAttr)).join("")}</div>`;
     } else if (cat === "map") {
       const f = data.results[0] || { lat: "50.0647", lon: "19.9450" };
       const lat = parseFloat(f.lat) || 50.0647, lon = parseFloat(f.lon) || 19.9450;
@@ -879,41 +965,14 @@ pub const APP_JS: str = r##"(() => {
         </div>`;
       }).join("")}</div><iframe id="map-frame" class="map-frame" src="https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&amp;layer=mapnik&amp;marker=${lat},${lon}" loading="lazy"></iframe></div>`;
     } else {
-      const renderRes = (r) => {
-        const act = r.domain_action || "normal";
-        const cls = (act === "lower" ? " lowered" : "");
-        const hasRule = act !== "normal" ? " has-rule" : "";
-        return `<article class="result${cls}" data-domain="${esc(r.domain)}">
-          <div class="res-url-row">
-            <span class="res-fav"><img loading="lazy" src="/proxy/favicon?domain=${encodeURIComponent(r.domain)}" alt=""></span>
-            <span class="res-url">${esc(r.display_url || r.domain)}</span>
-            ${act === "pin" ? '<span class="res-pin">Pinned</span>' : ""}
-            <button class="shield-btn act-${esc(act)}${hasRule}" type="button" data-domain="${esc(r.domain)}" data-action="${esc(act)}" title="Domain ranking">${ICON_SHIELD}</button>
-          </div>
-          <h3 class="res-title"><a href="${esc(r.url)}"${targetAttr}>${esc(r.title)}</a></h3>
-          ${r.content ? `<p class="res-snippet">${highlightSnippet(r.content, st.q)}</p>` : ""}
-          ${(r.meta_badge || r.author || r.published_date || showEng) ? `<div class="res-meta">
-            ${r.meta_badge ? `<span>${esc(r.meta_badge)}</span>` : ""}
-            ${r.author ? `<span>${esc(r.author)}</span>` : ""}
-            ${r.published_date ? `<span>${esc(r.published_date)}</span>` : ""}
-            ${showEng && r.engines ? `<span>${esc(r.engines.join(" · "))}</span>` : ""}
-          </div>` : ""}
-        </article>`;
-      };
-      // Interleave Discussions after the top 3 authoritative results (Kagi style)
-      const top = data.results.slice(0, 3).map(renderRes).join("");
+      const top = data.results.slice(0, 3).map(r => renderWebResultCard(r, st.q, targetAttr, showEng)).join("");
       const disc = (cat === "general" && data.discussions && data.discussions.length) ? renderDiscussions(data.discussions, targetAttr) : "";
-      const rest = data.results.slice(3).map(renderRes).join("");
-      bodyHtml = `<div class="fade-in">${top}${disc}${rest}</div>`;
+      const rest = data.results.slice(3).map(r => renderWebResultCard(r, st.q, targetAttr, showEng)).join("");
+      bodyHtml = `<div id="results-list" class="fade-in">${top}${disc}${rest}</div>`;
     }
 
-    // Pagination
-    if (data.results.length > 0 && cat !== "map") {
-      const p = st.page || 1;
-      bodyHtml += `<div class="pager">
-        ${p > 1 ? `<button class="btn" type="button" data-page="${p - 1}">Previous</button>` : ""}
-        <button class="btn" type="button" data-page="${p + 1}">Next page</button>
-      </div>`;
+    if (data.results.length > 0 && canInfiniteScroll(cat)) {
+      bodyHtml += `<div id="scroll-more-slot" class="scroll-more"></div><div id="scroll-sentinel" class="scroll-sentinel"></div>`;
     }
 
     $("#instant-slot").innerHTML = instHtml;
@@ -939,7 +998,87 @@ pub const APP_JS: str = r##"(() => {
     }
 
     bindDynamicInteractions();
+    if (data.__hasMore && canInfiniteScroll(cat)) setupInfiniteScroll(data, st);
     selIdx = -1;
+  }
+
+  function setupInfiniteScroll(entry, st) {
+    const sentinel = $("#scroll-sentinel");
+    if (!sentinel || !("IntersectionObserver" in window)) return;
+    const seqAtBind = navSeq;
+    const cat = st.cat || "general";
+    scrollObserver = new IntersectionObserver((entries) => {
+      if (!entries.some(e => e.isIntersecting)) return;
+      if (loadingMore || !entry.__hasMore || seqAtBind !== navSeq) return;
+      loadNextPage(entry, st, seqAtBind);
+    }, { rootMargin: "650px 0px" });
+    scrollObserver.observe(sentinel);
+  }
+
+  async function loadNextPage(entry, st, seqAtBind) {
+    if (loadingMore || !entry.__hasMore) return;
+    const cat = st.cat || "general";
+    const nextPage = (entry.__page || 1) + 1;
+    if (nextPage > 6) {
+      entry.__hasMore = false;
+      if (scrollObserver) { scrollObserver.disconnect(); scrollObserver = null; }
+      return;
+    }
+    loadingMore = true;
+    const moreSlot = $("#scroll-more-slot");
+    if (moreSlot) {
+      moreSlot.innerHTML = (cat === "images" || cat === "videos")
+        ? `<div class="skel-grid">${Array.from({ length: 4 }, () => '<div class="skel skel-tile"></div>').join("")}</div>`
+        : Array.from({ length: 2 }, () => `<div class="skel-row"><div class="skel skel-url"></div><div class="skel skel-title"></div><div class="skel skel-line short"></div></div>`).join("");
+    }
+    try {
+      const resp = await fetch(buildSearchUrl(st, true, nextPage));
+      const nextData = await resp.json();
+      if (seqAtBind !== navSeq) return;
+      entry.__page = nextPage;
+      const fresh = [];
+      for (const r of (nextData.results || [])) {
+        const k = normUrlKey(r.url || r.img_url);
+        if (!k || entry.__seen.has(k)) continue;
+        entry.__seen.add(k);
+        fresh.push(r);
+      }
+      if (!fresh.length) {
+        entry.__hasMore = false;
+        if (scrollObserver) { scrollObserver.disconnect(); scrollObserver = null; }
+        if (moreSlot) moreSlot.innerHTML = '<div class="scroll-end">End of results</div>';
+        return;
+      }
+      const startIdx = entry.results.length;
+      entry.results.push(...fresh);
+      const listEl = $("#results-list");
+      const targetAttr = (curState?.new_tab !== false) ? ' target="_blank" rel="noopener"' : "";
+      const showEng = !!curState?.show_engines;
+      if (listEl) {
+        let fragHtml = "";
+        if (cat === "images") {
+          lbItems = entry.results;
+          fragHtml = fresh.map((r, j) => renderImgCard(r, startIdx + j)).join("");
+        } else if (cat === "videos") {
+          fragHtml = fresh.map(r => renderVidCard(r, targetAttr)).join("");
+        } else {
+          fragHtml = fresh.map(r => renderWebResultCard(r, st.q, targetAttr, showEng)).join("");
+        }
+        listEl.insertAdjacentHTML("beforeend", fragHtml);
+      }
+      const countEl = $("#filter-count");
+      if (countEl) countEl.textContent = `${entry.results.length} results`;
+      if (moreSlot) moreSlot.innerHTML = "";
+      bindDynamicInteractions();
+      if (nextPage >= 6) {
+        entry.__hasMore = false;
+        if (scrollObserver) { scrollObserver.disconnect(); scrollObserver = null; }
+      }
+    } catch {
+      if (moreSlot) moreSlot.innerHTML = "";
+    } finally {
+      loadingMore = false;
+    }
   }
 
   function bindDynamicInteractions() {
@@ -950,9 +1089,6 @@ pub const APP_JS: str = r##"(() => {
         btn.textContent = "Copied";
         setTimeout(() => { btn.textContent = prev; }, 1100);
       };
-    });
-    $$("[data-page]").forEach(btn => {
-      btn.onclick = () => navigate({ ...curState, page: Number(btn.dataset.page) }, true);
     });
     $$(".img-card").forEach(card => {
       card.onclick = () => openLightbox(Number(card.dataset.lbi));

@@ -11,6 +11,11 @@ pub struct Store {
     pub llm_profiles: Vec<LlmProfile>
 }
 
+pub fn is_masked_api_key(k: str) -> bool {
+    let t = k.trim()
+    t.is_empty() || t.contains("••••")
+}
+
 priv fn val_text(v: view bsqlite.OwnedVal) -> str {
     match v {
         bsqlite.OwnedVal.Text(b) => std.text.from_utf8_slice(b.view_of()) ?? ""
@@ -114,18 +119,65 @@ pub fn Store.open(cfg: BootConfig) -> Store needs { std.sys.Fs, std.sys.Stdio } 
             }
         }
 
-        // Load LLM profiles (seed defaults if empty; refresh env key on default if empty)
+        // Load LLM profiles (seed defaults if empty; self-heal masked/empty gateway keys and sync env default model)
         let prows = db.query("SELECT payload FROM llm_profiles ORDER BY id;")?
         if prows.len() > 0u64 {
+            let defaults = default_llm_profiles(cfg)
             let loaded_profiles: Vec<LlmProfile> = []
             for i in 0u64..prows.len() {
                 if prows.cell(i, 0u64) is .Some(v) {
                     if try { std.json.decode<LlmProfile>(val_text(v))? } is .Ok(p) {
-                        if p.api_key.is_empty() && !cfg.llm_api_key.is_empty() && p.base_url.contains("agentgateway") {
+                        let dirty = false
+                        // Self-heal empty or masked ("••••••••") API keys from env for gateway profiles
+                        if is_masked_api_key(p.api_key) && !cfg.llm_api_key.is_empty() && (p.base_url.contains("agentgateway") || p.base_url == cfg.llm_base_url) {
                             p.api_key = cfg.llm_api_key.clone()
+                            dirty = true
+                        }
+                        // Sync `default` profile when SEARCH_LLM_MODEL / SEARCH_LLM_BASE_URL env changes
+                        if p.id == "default" && !cfg.llm_model.is_empty() && p.model != cfg.llm_model {
+                            p.model = cfg.llm_model.clone()
+                            p.name = match try { cfg.llm_model.find("/")? } {
+                                .Ok(sl) => cfg.llm_model[sl + 1u64..cfg.llm_model.len()].clone()
+                                .Err(_) => cfg.llm_model.clone()
+                            }
+                            if !cfg.llm_base_url.is_empty() { p.base_url = cfg.llm_base_url.clone() }
+                            if p.max_tokens < 1400u32 { p.max_tokens = 1400u32 }
+                            dirty = true
+                        }
+                        if p.max_tokens < 1200u32 && p.id != "local-qwen" {
+                            p.max_tokens = 1400u32
+                            dirty = true
+                        }
+                        if dirty {
+                            let enc = std.json.encode(p)
+                            let _ = db.exec_params(
+                                "INSERT OR REPLACE INTO llm_profiles (id, payload) VALUES (?, ?);",
+                                [
+                                    bsqlite.OwnedVal.Text(std.bytes.of_str(p.id)),
+                                    bsqlite.OwnedVal.Text(std.bytes.of_str(enc)),
+                                ],
+                            ) ?? 0i64
                         }
                         loaded_profiles.push(move p)
                     }
+                }
+            }
+            // Add any newly introduced built-in smart presets without clobbering user profiles
+            for def_p in defaults {
+                let exists = false
+                for lp in loaded_profiles {
+                    if lp.id == def_p.id { exists = true; break }
+                }
+                if !exists {
+                    let enc = std.json.encode(def_p)
+                    let _ = db.exec_params(
+                        "INSERT OR REPLACE INTO llm_profiles (id, payload) VALUES (?, ?);",
+                        [
+                            bsqlite.OwnedVal.Text(std.bytes.of_str(def_p.id)),
+                            bsqlite.OwnedVal.Text(std.bytes.of_str(enc)),
+                        ],
+                    ) ?? 0i64
+                    loaded_profiles.push(def_p.clone())
                 }
             }
             if loaded_profiles.len() > 0u64 {
@@ -214,24 +266,32 @@ pub fn Store.set_domain_rule(mut st: Store, pattern: str, action: str, note: str
 }
 
 pub fn Store.upsert_llm_profile(mut st: Store, profile: LlmProfile) needs { std.sys.Fs } {
+    let to_save = profile.clone()
     let found = false
     for i in 0u64..st.llm_profiles.len() {
-        if st.llm_profiles[i].id == profile.id {
-            st.llm_profiles[i] = profile.clone()
+        if st.llm_profiles[i].id == to_save.id {
+            // Preserve existing API key if the UI sent back the masked sentinel ("••••••••")
+            if is_masked_api_key(to_save.api_key) && !is_masked_api_key(st.llm_profiles[i].api_key) {
+                to_save.api_key = st.llm_profiles[i].api_key.clone()
+            }
+            st.llm_profiles[i] = to_save.clone()
             found = true
             break
         }
     }
-    if !found { st.llm_profiles.push(profile.clone()) }
+    if !found {
+        if to_save.api_key.contains("••••") { to_save.api_key = "" }
+        st.llm_profiles.push(to_save.clone())
+    }
     if st.db_path.is_empty() { return }
-    let enc = std.json.encode(profile)
+    let enc = std.json.encode(to_save)
     let _ = try {
         let db = open_db(st.db_path)?
         defer bsqlite.Database.close(move db)
         let _ = db.exec_params(
             "INSERT OR REPLACE INTO llm_profiles (id, payload) VALUES (?, ?);",
             [
-                bsqlite.OwnedVal.Text(std.bytes.of_str(profile.id)),
+                bsqlite.OwnedVal.Text(std.bytes.of_str(to_save.id)),
                 bsqlite.OwnedVal.Text(std.bytes.of_str(enc)),
             ],
         )?
