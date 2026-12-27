@@ -152,6 +152,15 @@ test "RRF fusion deduplicates engines and enforces Kagi Shield rules" {
     assert ranked[1].domain == "kubernetes.io"
     assert ranked[1].engines.len() == 2u64
     assert ranked[2].domain == "w3schools.com"
+
+    // Irrelevant stopword-only specialist hits (e.g. MDN "What is CSS?") must be dropped
+    let noisy: Vec<SearchResult> = [
+        SearchResult { title: "What is CSS? - MDN", url: "https://developer.mozilla.org/css", canonical_url: "developer.mozilla.org/css", domain: "developer.mozilla.org", content: "CSS basics", engines: ["mdn"], rank_in_engine: 1u32 },
+        SearchResult { title: "Cilium - eBPF-based Networking", url: "https://cilium.io/", canonical_url: "cilium.io/", domain: "cilium.io", content: "Cilium is an eBPF networking platform.", engines: ["bing"], rank_in_engine: 1u32 },
+    ]
+    let clean_r = fuse_and_rank("what is cilium ebpf", noisy, [], .None)
+    assert clean_r.len() == 1u64
+    assert clean_r[0].domain == "cilium.io"
 }
 
 test "AI trigger classifier and OpenAI/Anthropic SSE delta extraction" {

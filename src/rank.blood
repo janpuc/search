@@ -4,20 +4,66 @@ namespace search
 
 priv fn engine_weight(name: str) -> f64 {
     match name {
-        "brave" => 1.35
-        "bing" => 1.25
-        "wikipedia" | "wikipedia_pl" => 1.10
-        "github" => 1.05
-        "stackoverflow" => 1.08
-        "mdn" => 1.12
-        "archwiki" => 1.05
-        "hn" => 0.92
-        "crates" => 0.90
+        "brave" => 1.65
+        "bing" => 1.55
+        "wikipedia" | "wikipedia_pl" => 1.05
+        "github" => 0.95
+        "stackoverflow" => 0.95
+        "mdn" => 0.95
+        "archwiki" => 0.95
+        "hn" => 0.85
+        "crates" => 0.85
         "bing_news" => 1.15
         "gnews" => 1.10
         "openstreetmap" => 1.20
         _ => 1.0
     }
+}
+
+priv fn is_stopword(tok: str) -> bool {
+    match tok {
+        "what" | "is" | "are" | "was" | "were" | "the" | "how" | "why" | "who"
+        | "when" | "where" | "which" | "to" | "for" | "of" | "in" | "on" | "at"
+        | "by" | "with" | "from" | "and" | "or" | "an" | "does" | "can" | "do"
+        | "be" | "this" | "that" | "about" | "into" | "using"
+        | "jak" | "co" | "czy" | "dlaczego" | "kiedy" | "gdzie" | "na" | "po"
+        | "od" | "za" | "jest" | "sie" | "nie" | "dla" | "lub" => true
+        _ => false
+    }
+}
+
+priv fn meaningful_tokens(query: str) -> Vec<str> {
+    let raw = split_tokens(query)
+    let out: Vec<str> = []
+    for t in raw {
+        if !is_stopword(t) { out.push(t.clone()) }
+    }
+    if out.len() > 0u64 { out } else { raw }
+}
+
+priv fn is_specialist_engine(eng: str) -> bool {
+    eng == "mdn" || eng == "stackoverflow" || eng == "github" || eng == "hn" || eng == "archwiki" || eng == "crates"
+}
+
+priv fn count_token_hits(q_tokens: [str], title: str, domain: str, content: str) -> (u64, u64, u64, u64) {
+    let t_lo = lower_ascii(title)
+    let d_lo = lower_ascii(domain)
+    let c_lo = lower_ascii(content)
+    let title_hits: u64 = 0u64
+    let dom_hits: u64 = 0u64
+    let body_hits: u64 = 0u64
+    let any_hits: u64 = 0u64
+    for i in 0u64..q_tokens.len {
+        let tok = q_tokens[i]
+        let ht = t_lo.contains(tok)
+        let hd = d_lo.contains(tok)
+        let hc = c_lo.contains(tok)
+        if ht { title_hits += 1u64 }
+        if hd { dom_hits += 1u64 }
+        if hc { body_hits += 1u64 }
+        if ht || hd || hc { any_hits += 1u64 }
+    }
+    (title_hits, dom_hits, body_hits, any_hits)
 }
 
 /// Evaluate Kagi Shield domain rules for `(domain, url)`.
@@ -44,34 +90,17 @@ pub fn match_domain_action(domain: str, url: str, rules: [DomainRule]) -> Domain
     best
 }
 
-/// Compute token overlap score between query tokens and (title, domain, content).
+/// Compute token overlap score between meaningful query tokens and (title, domain, content).
 priv fn lexical_boost(q_tokens: [str], title: str, domain: str, content: str) -> f64 {
     if q_tokens.len == 0u64 { return 0.0 }
-    let t_lo = lower_ascii(title)
-    let d_lo = lower_ascii(domain)
-    let c_lo = lower_ascii(content)
-    let title_hits: u64 = 0u64
-    let dom_hits: u64 = 0u64
-    let body_hits: u64 = 0u64
-    for i in 0u64..q_tokens.len {
-        let tok = q_tokens[i]
-        if t_lo.contains(tok) { title_hits += 1u64 }
-        if d_lo.contains(tok) { dom_hits += 1u64 }
-        if c_lo.contains(tok) { body_hits += 1u64 }
-    }
+    let (title_hits, dom_hits, body_hits, any_hits) = count_token_hits(q_tokens, title, domain, content)
     let denom = q_tokens.len.to_f64()
     let t_ratio = title_hits.to_f64() / denom
     let d_ratio = dom_hits.to_f64() / denom
     let b_ratio = body_hits.to_f64() / denom
-    // Strong boost for exact all-terms title match so specific pages beat generic homepages
-    let all_title_bonus = if q_tokens.len >= 2u64 && title_hits == q_tokens.len { 0.065 } else { 0.0 }
-    let all_any_hits: u64 = 0u64
-    for i in 0u64..q_tokens.len {
-        let tok = q_tokens[i]
-        if t_lo.contains(tok) || d_lo.contains(tok) || c_lo.contains(tok) { all_any_hits += 1u64 }
-    }
-    let coverage_bonus = if q_tokens.len >= 2u64 && all_any_hits == q_tokens.len { 0.030 } else { 0.0 }
-    t_ratio * 0.045 + d_ratio * 0.032 + b_ratio * 0.015 + all_title_bonus + coverage_bonus
+    let all_title_bonus = if q_tokens.len >= 2u64 && title_hits == q_tokens.len { 0.070 } else { 0.0 }
+    let coverage_bonus = if q_tokens.len >= 2u64 && any_hits == q_tokens.len { 0.045 } else { 0.0 }
+    t_ratio * 0.050 + d_ratio * 0.040 + b_ratio * 0.018 + all_title_bonus + coverage_bonus
 }
 
 /// Fuse, deduplicate, apply Kagi Shield rules & Lenses, and sort results descending by score.
@@ -81,7 +110,7 @@ pub fn fuse_and_rank(
     rules: [DomainRule],
     lens: Option<Lens>,
 ) -> Vec<SearchResult> {
-    let q_tokens = split_tokens(query)
+    let q_tokens = meaningful_tokens(query)
     let by_key = Map.new<str, u64>()
     let merged: Vec<SearchResult> = []
 
@@ -102,6 +131,11 @@ pub fn fuse_and_rank(
         }
 
         let eng = if r.engines.len() > 0u64 { r.engines[0].clone() } else { "web" }
+        // Drop irrelevant specialist results that matched only stopwords
+        if is_specialist_engine(eng) && q_tokens.len() > 0u64 {
+            let (_, _, _, any_hits) = count_token_hits(q_tokens.view_of(), r.title, r.domain, r.content)
+            if any_hits == 0u64 { continue }
+        }
         let rrf_add = engine_weight(eng) / (18.0 + r.rank_in_engine.to_f64())
         let key = if r.canonical_url.is_empty() { canonical_url(r.url) } else { r.canonical_url.clone() }
 
@@ -145,7 +179,7 @@ pub fn fuse_and_rank(
         let s = merged[i].score
         match merged[i].domain_action {
             DomainAction.Pin => s = s + 100.0
-            DomainAction.Raise => s = s * 1.48
+            DomainAction.Raise => s = s * 1.22
             DomainAction.Lower => s = s * 0.25
             _ => ()
         }

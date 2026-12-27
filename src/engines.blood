@@ -37,6 +37,18 @@ priv fn has_polish_chars(s: str) -> bool {
     false
 }
 
+priv fn is_webdev_query(q: str) -> bool {
+    let lo = lower_ascii(q)
+    for kw in [
+        "css", "html", "javascript", "js ", "typescript", "dom ", "fetch", "cors",
+        "csp", "webgl", "svg", "canvas", "aria", "flexbox", "mdn", "websocket",
+        "cookie", "localstorage", "serviceworker", "http header", "http status",
+    ] {
+        if lo.contains(kw) { return true }
+    }
+    false
+}
+
 priv fn is_dev_query(q: str) -> bool {
     let lo = lower_ascii(q)
     for kw in [
@@ -189,7 +201,7 @@ pub fn execute_engines(
                     let u = "https://wiki.archlinux.org/api.php?action=opensearch&search=$enc_q&limit=4&format=json"
                     slots.push(DispatchSlot { engine: "archwiki", kind: "archwiki", req: build_get(u, BOT_UA, al, timeout_ms, 131_072u64) })
                 }
-                if dev_mode && (allowed.lookup("mdn") ?? true) && lens_allows_engine(lens, "mdn") {
+                if (is_webdev_query(q.clean) || q.lens == "dev") && (allowed.lookup("mdn") ?? true) && lens_allows_engine(lens, "mdn") {
                     let u = "https://developer.mozilla.org/api/v1/search?q=$enc_q&size=4"
                     slots.push(DispatchSlot { engine: "mdn", kind: "mdn", req: build_get(u, BOT_UA, al, timeout_ms, 131_072u64) })
                 }
