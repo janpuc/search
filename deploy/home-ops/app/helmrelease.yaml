@@ -110,7 +110,8 @@ spec:
             port: *httpPort
     serviceMonitor:
       app:
-        serviceName: search
+        service:
+          identifier: app
         endpoints:
           - port: http
             path: /metrics

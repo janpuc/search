@@ -25,8 +25,6 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd -g 1000 search \
-    && useradd -u 1000 -g 1000 -m -s /usr/sbin/nologin search \
     && mkdir -p /data && chown 1000:1000 /data
 
 COPY --from=builder /out/search /usr/local/bin/search
