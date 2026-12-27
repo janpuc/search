@@ -206,7 +206,7 @@ pub fn run_search(
             let out = cached
             out.answers = answers
             out.total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
-            out.auto_ai = should_auto_ai(q.clean, settings.ai_mode, q.force_ai, out.answers.len() > 0u64)
+            out.auto_ai = should_auto_ai(q.clean, settings.ai_mode, q.force_ai, out.answers.len() > 0u64 || !out.widget_json.is_empty())
             std.sync.Shared.with_mutex(state.stats, { mut st => st.record_search_latency(out.total_ms) })
             log_search_trace(out.sid, out.query, out.category.as_str(), out.page, out.total_ms, true, out.results.len(), out.discussions.len(), 0u32, 0u32)
             return .Ok(out)
@@ -221,7 +221,12 @@ pub fn run_search(
         }
     }
 
-    // 5. Parallel upstream engine fan-out
+    // 5. Parallel upstream engine fan-out + live instant widget (Weather, Currency, Dictionary, Clock, Timer)
+    let widget_json = if q.category == Category.General && q.page == 1u32 {
+        resolve_live_widget(q.clean, state.cache, now_s)
+    } else {
+        ""
+    }
     let batch = execute_engines(q, active_lens, settings, state.cfg.engine_timeout_ms, state.stats, now_s)
 
     // 6. Fuse, deduplicate, apply domain rules & Lenses
@@ -282,7 +287,8 @@ pub fn run_search(
 
     let total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
     let sid = mint_sid(q.clean, t0)
-    let auto_ai = q.category == Category.General && should_auto_ai(q.clean, settings.ai_mode, q.force_ai, answers.len() > 0u64)
+    let has_direct_answer = answers.len() > 0u64 || !widget_json.is_empty()
+    let auto_ai = q.category == Category.General && should_auto_ai(q.clean, settings.ai_mode, q.force_ai, has_direct_answer)
 
     let eng_ok: u32 = 0u32
     let eng_err: u32 = 0u32
@@ -303,6 +309,7 @@ pub fn run_search(
         results: ranked,
         discussions: clean_discussions,
         answers,
+        widget_json,
         infobox: batch.infobox,
         suggestions: [],
         timings: batch.timings,
@@ -412,6 +419,7 @@ priv fn handle_worker_route(
 
                 let t0 = std.perf.now_ns()
                 let answers: Vec<InstantAnswer> = if q.clean.is_empty() { [] } else { evaluate_instant_answers(q) }
+                let local_widget = if q.category == Category.General && !q.clean.is_empty() { evaluate_local_widget(q.clean) } else { "" }
                 let cached_opt: Option<SearchResponse> = .None
                 if !q.clean.is_empty() && !q.no_cache {
                     let ckey = search_cache_key(q)
@@ -423,8 +431,12 @@ priv fn handle_worker_route(
                         })
                         let hydrated = hit
                         hydrated.answers = answers.clone()
+                        if hydrated.widget_json.is_empty() && !local_widget.is_empty() {
+                            hydrated.widget_json = local_widget.clone()
+                        }
                         hydrated.total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
-                        hydrated.auto_ai = q.category == Category.General && should_auto_ai(q.clean, settings.ai_mode, q.force_ai, hydrated.answers.len() > 0u64)
+                        let has_ans = hydrated.answers.len() > 0u64 || !hydrated.widget_json.is_empty()
+                        hydrated.auto_ai = q.category == Category.General && should_auto_ai(q.clean, settings.ai_mode, q.force_ai, has_ans)
                         cached_opt = .Some(hydrated)
                     }
                 }
@@ -432,6 +444,7 @@ priv fn handle_worker_route(
                     state.cfg,
                     q,
                     answers.view_of(),
+                    local_widget,
                     cached_opt,
                     settings,
                     lenses.view_of(),
@@ -481,7 +494,7 @@ priv fn handle_worker_route(
             http.Outcome.Reply(
                 http.Response.bytes(200u16, move body)
                     .with_content_type(ct)
-                    .with_header("Cache-Control", "public, max-age=604800")
+                    .with_header("Cache-Control", "public, max-age=2592000, immutable")
             )
         }
         R_IMAGE_PROXY => {

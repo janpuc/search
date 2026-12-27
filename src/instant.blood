@@ -13,6 +13,7 @@ pub fn evaluate_instant_answers(q: SearchQuery) -> Vec<InstantAnswer> needs { st
     if try_hash_or_encode(raw) is .Some(a) { out.push(move a) }
     if try_color(raw) is .Some(a) { out.push(move a) }
     if try_cidr(raw) is .Some(a) { out.push(move a) }
+    if try_cron(raw) is .Some(a) { out.push(move a) }
     if try_http_status(raw) is .Some(a) { out.push(move a) }
     if try_unix_time(raw) is .Some(a) { out.push(move a) }
     if try_unit_convert(raw) is .Some(a) { out.push(move a) }
@@ -20,6 +21,63 @@ pub fn evaluate_instant_answers(q: SearchQuery) -> Vec<InstantAnswer> needs { st
         if try_calculator(raw) is .Some(a) { out.push(move a) }
     }
     out
+}
+
+// ---------- Cron Expression Explainer ----------
+
+priv fn try_cron(raw: str) -> Option<InstantAnswer> {
+    let s = raw.trim()
+    let lo = lower_ascii(s)
+    let expr = if lo.starts_with("cron ") { s[5u64..s.len()].trim() } else { s }
+    let parts = expr.split(" ")
+    let f: Vec<str> = []
+    for p in parts {
+        let t = p.trim()
+        if !t.is_empty() { f.push(t) }
+    }
+    if f.len() != 5u64 { return .None }
+    // Validate cron characters only
+    for part in f {
+        let pb = std.bytes.of_str(part)
+        let has_cron_ch = false
+        for i in 0u64..pb.len() {
+            let c = pb[i]
+            if is_ascii_digit(c) || c == '*' || c == '/' || c == ',' || c == '-' {
+                has_cron_ch = true
+            } else {
+                return .None
+            }
+        }
+        if !has_cron_ch { return .None }
+    }
+    // Must contain at least one `*` or `/` or `cron ` prefix so random 5 numbers don't trigger
+    if !lo.starts_with("cron ") && !expr.contains("*") && !expr.contains("/") { return .None }
+
+    let m = f[0]
+    let h = f[1]
+    let dom = f[2]
+    let mon = f[3]
+    let dow = f[4]
+
+    let desc = if m == "*" && h == "*" && dom == "*" && mon == "*" && dow == "*" {
+        "Every minute"
+    } else if m.starts_with("*/") && h == "*" && dom == "*" && mon == "*" && dow == "*" {
+        "Every ${m[2u64..m.len()]} minutes"
+    } else if h.starts_with("*/") && dom == "*" && mon == "*" && dow == "*" {
+        "Every ${h[2u64..h.len()]} hours at minute $m"
+    } else if dom == "*" && mon == "*" && dow == "*" && h != "*" {
+        "Daily at $h:${if m.len() == 1u64 { "0$m" } else { m }}"
+    } else {
+        "Min $m · Hour $h · Day $dom · Month $mon · Weekday $dow"
+    }
+
+    .Some(InstantAnswer {
+        kind: "cron",
+        title: "Cron Schedule",
+        answer: desc,
+        subtitle: "min=$m  hour=$h  dom=$dom  month=$mon  dow=$dow",
+        copy_value: expr,
+    })
 }
 
 // ---------- Self Information ----------

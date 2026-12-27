@@ -830,7 +830,125 @@ kbd {
   .modal { max-height: 90dvh; border-radius: 16px; }
   .modal-foot { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)); }
   .instant-box { flex-wrap: wrap; }
+  .wx-hero { gap: 0.75rem; }
+  .wx-temp { font-size: 2.35rem; }
+  .fx-row { flex-direction: column; align-items: stretch; }
 }
+
+/* ---------- Live Interactive Widgets (Weather, Currency, Clock, Timer, Dictionary, Color) ---------- */
+.widget-card {
+  padding: 0.85rem 0 1.2rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid var(--ctp-surface0);
+}
+.wx-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem;
+  margin-bottom: 0.7rem;
+}
+.wx-loc { font-size: 1.02rem; font-weight: 600; color: var(--ctp-text); }
+.wx-loc span { font-weight: 400; color: var(--ctp-subtext0); font-size: 0.86rem; margin-left: 0.35rem; }
+.wx-unit-toggle {
+  display: inline-flex; border: 1px solid var(--ctp-surface1); border-radius: 7px; overflow: hidden; flex-shrink: 0;
+}
+.wx-unit-btn {
+  border: 0; background: transparent; color: var(--ctp-subtext0);
+  padding: 0.18rem 0.5rem; font-size: 0.76rem; font-weight: 600; cursor: pointer;
+}
+.wx-unit-btn.active { background: var(--accent-soft); color: var(--ctp-text); }
+.wx-hero {
+  display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap;
+}
+.wx-icon-lg { width: 48px; height: 48px; flex-shrink: 0; }
+.wx-temp {
+  font-size: 2.75rem; font-weight: 600; line-height: 1; letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums; color: var(--ctp-text);
+}
+.wx-cond-col { display: flex; flex-direction: column; gap: 0.22rem; min-width: 0; }
+.wx-cond { font-size: 0.94rem; font-weight: 500; color: var(--ctp-text); }
+.wx-stats { font-size: 0.8rem; color: var(--ctp-subtext0); display: flex; flex-wrap: wrap; gap: 0.65rem; }
+.wx-hourly {
+  display: flex; gap: 0.45rem; overflow-x: auto; padding-bottom: 0.45rem; margin-bottom: 0.85rem;
+  scrollbar-width: none;
+}
+.wx-hourly::-webkit-scrollbar { display: none; }
+.wx-hr {
+  display: flex; flex-direction: column; align-items: center; gap: 0.28rem;
+  min-width: 56px; padding: 0.48rem 0.35rem; border-radius: 9px;
+  background: var(--ctp-mantle); border: 1px solid var(--ctp-surface0); flex-shrink: 0;
+}
+.wx-hr-t { font-size: 0.72rem; color: var(--ctp-overlay1); font-variant-numeric: tabular-nums; }
+.wx-hr-v { font-size: 0.84rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ctp-text); }
+.wx-hr-p { font-size: 0.69rem; color: var(--ctp-blue); font-variant-numeric: tabular-nums; min-height: 13px; }
+.wx-daily { display: flex; flex-direction: column; gap: 0.38rem; }
+.wx-day {
+  display: grid; grid-template-columns: 56px 24px 36px 34px 1fr 34px;
+  align-items: center; gap: 0.55rem; font-size: 0.83rem; padding: 0.16rem 0;
+}
+.wx-day-n { color: var(--ctp-subtext1); font-weight: 500; }
+.wx-day-p { font-size: 0.74rem; color: var(--ctp-blue); text-align: right; font-variant-numeric: tabular-nums; }
+.wx-day-min { color: var(--ctp-overlay1); text-align: right; font-variant-numeric: tabular-nums; }
+.wx-day-max { color: var(--ctp-text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.wx-bar-track {
+  height: 5px; border-radius: 999px; background: var(--ctp-surface0); position: relative; overflow: hidden;
+}
+.wx-bar-fill {
+  position: absolute; top: 0; bottom: 0; border-radius: 999px;
+  background: linear-gradient(90deg, var(--ctp-blue), var(--accent), var(--ctp-peach));
+}
+
+/* Currency & Crypto Converter */
+.fx-row { display: flex; align-items: center; gap: 0.55rem; margin: 0.6rem 0 0.5rem; }
+.fx-box {
+  flex: 1; display: flex; align-items: center; gap: 0.45rem;
+  background: var(--ctp-mantle); border: 1px solid var(--ctp-surface1);
+  border-radius: 10px; padding: 0.38rem 0.72rem;
+}
+.fx-box:focus-within { border-color: var(--accent); }
+.fx-box input {
+  flex: 1; min-width: 0; border: 0; background: transparent; outline: 0;
+  font-size: 1.12rem; font-weight: 600; font-family: var(--mono); font-variant-numeric: tabular-nums;
+}
+.fx-code { font-size: 0.82rem; font-weight: 600; color: var(--ctp-subtext0); }
+.fx-swap {
+  width: 34px; height: 34px; border-radius: 999px; border: 1px solid var(--ctp-surface1);
+  background: var(--ctp-mantle); color: var(--ctp-subtext1); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.fx-swap:hover { border-color: var(--accent); color: var(--ctp-text); }
+.fx-note { font-size: 0.78rem; color: var(--ctp-overlay1); }
+
+/* World Clock & Timer */
+.clk-time {
+  font-size: 2.35rem; font-weight: 600; font-family: var(--mono);
+  font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.1; margin: 0.25rem 0;
+}
+.clk-meta { font-size: 0.85rem; color: var(--ctp-subtext0); }
+.tmr-controls { display: flex; gap: 0.45rem; margin-top: 0.75rem; flex-wrap: wrap; }
+.tmr-bar { height: 4px; border-radius: 999px; background: var(--ctp-surface0); overflow: hidden; margin-top: 0.65rem; }
+.tmr-fill { height: 100%; background: var(--accent); transition: width 250ms linear; }
+
+/* Dictionary */
+.dict-head { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; margin-bottom: 0.55rem; }
+.dict-word { font-size: 1.35rem; font-weight: 600; color: var(--ctp-text); }
+.dict-phon { font-size: 0.88rem; color: var(--ctp-subtext0); font-family: var(--mono); }
+.dict-pos { font-size: 0.78rem; font-weight: 600; color: var(--accent); margin: 0.55rem 0 0.25rem; }
+.dict-defs { margin: 0 0 0.4rem 1.15rem; padding: 0; font-size: 0.89rem; line-height: 1.55; }
+.dict-defs li { margin-bottom: 0.25rem; }
+.dict-syns { display: flex; flex-wrap: wrap; gap: 0.32rem; margin-top: 0.35rem; }
+.dict-syn {
+  font-size: 0.76rem; padding: 0.18rem 0.52rem; border-radius: 999px;
+  background: var(--ctp-mantle); border: 1px solid var(--ctp-surface0);
+  color: var(--ctp-subtext1); cursor: pointer;
+}
+.dict-syn:hover { border-color: var(--accent); color: var(--ctp-text); }
+
+/* Color Picker */
+.col-row { display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap; margin-top: 0.4rem; }
+.col-picker {
+  width: 52px; height: 52px; border: 1px solid var(--ctp-surface1);
+  border-radius: 10px; padding: 2px; background: var(--ctp-mantle); cursor: pointer;
+}
+.col-chips { display: flex; flex-wrap: wrap; gap: 0.45rem; }
 "##
 
 pub const APP_JS: str = r##"(() => {
@@ -840,16 +958,63 @@ pub const APP_JS: str = r##"(() => {
 
   const ICON_SHIELD = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
 
-  // ---------- Client-side persistent tab & query cache ----------
-  // Switching Web <-> Images <-> Videos <-> Maps <-> News hits RAM with 0 network requests.
+  // ---------- Client-side persistent L1 (RAM) + L2 (sessionStorage) cache ----------
+  // Switching tabs, reloading, or hitting Back from an external site renders in <1ms with 0 network requests.
   const tabCache = new Map();
   const inFlight = new Map();
   const aiCache = new Map();
+  const acCache = new Map();
+  const preconnected = new Set();
   let curState = window.__SEARCH_BOOT__ || null;
   let aiEs = null, aiAbort = null;
   let lbItems = [], lbIdx = -1;
   let scrollObserver = null;
   let loadingMore = false;
+  let activeWidgetTimer = null;
+
+  const SS_TAB_KEY = "search_l2_tabs_v1";
+  const SS_AI_KEY = "search_l2_ai_v1";
+  const hydrateL2 = () => {
+    try {
+      const now = Date.now();
+      const rawTabs = JSON.parse(sessionStorage.getItem(SS_TAB_KEY) || "[]");
+      for (const [k, v, exp] of rawTabs) { if (exp > now) tabCache.set(k, v); }
+      const rawAi = JSON.parse(sessionStorage.getItem(SS_AI_KEY) || "[]");
+      for (const [k, v, exp] of rawAi) { if (exp > now) aiCache.set(k, v); }
+    } catch {}
+  };
+  const persistTabL2 = () => {
+    try {
+      const exp = Date.now() + 900_000;
+      const entries = Array.from(tabCache.entries()).slice(-28).map(([k, v]) => {
+        const copy = { ...v };
+        delete copy.__seen;
+        return [k, copy, exp];
+      });
+      sessionStorage.setItem(SS_TAB_KEY, JSON.stringify(entries));
+    } catch {}
+  };
+  const persistAiL2 = () => {
+    try {
+      const exp = Date.now() + 1_800_000;
+      const entries = Array.from(aiCache.entries()).slice(-14).map(([k, v]) => [k, v, exp]);
+      sessionStorage.setItem(SS_AI_KEY, JSON.stringify(entries));
+    } catch {}
+  };
+  hydrateL2();
+
+  // Zero-delay outbound DNS + TLS preconnect on hover/touchstart of any result link
+  function preconnectOrigin(url) {
+    try {
+      const origin = new URL(url).origin;
+      if (!origin.startsWith("http") || origin === window.location.origin || preconnected.has(origin) || preconnected.size >= 16) return;
+      preconnected.add(origin);
+      const link = document.createElement("link");
+      link.rel = "preconnect";
+      link.href = origin;
+      document.head.appendChild(link);
+    } catch {}
+  }
 
   // One cache entry per (query, category, lang, time, lens) holding all infinite-scrolled pages
   const cacheKey = (st) => [st.q || "", st.cat || "general", st.lang || "all", st.time || "", st.lens || ""].join("|");
@@ -959,6 +1124,291 @@ pub const APP_JS: str = r##"(() => {
     return Array.from({ length: 6 }, () =>
       `<div class="skel-row"><div class="skel skel-url"></div><div class="skel skel-title"></div><div class="skel skel-line"></div><div class="skel skel-line short"></div></div>`
     ).join("");
+  }
+
+  // ---------- Live Interactive Widgets Renderer ----------
+  function clearWidgetTimer() {
+    if (activeWidgetTimer) { clearInterval(activeWidgetTimer); activeWidgetTimer = null; }
+  }
+
+  function wxIconSvg(code, isDay = 1, size = 20) {
+    const c = Number(code) || 0;
+    if (c === 0) {
+      return isDay
+        ? `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/></svg>`
+        : `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="var(--ctp-blue)" stroke-width="2" stroke-linecap="round"><path d="M12 3a6.5 6.5 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
+    }
+    if (c === 1 || c === 2) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="9" r="3.5" stroke="var(--accent)"/><path d="M10 3v1.5M4.5 9H3M5.8 4.8l1.1 1.1M14.2 4.8l-1.1 1.1" stroke="var(--accent)"/><path d="M17.5 19H9a4 4 0 0 1-.4-8 4.5 4.5 0 0 1 8.7 1.2A3 3 0 0 1 17.5 19Z" stroke="var(--ctp-subtext1)" fill="var(--ctp-base)"/></svg>`;
+    }
+    if (c === 45 || c === 48) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="var(--ctp-overlay2)" stroke-width="2" stroke-linecap="round"><path d="M4 9h16M3 13h18M5 17h14"/></svg>`;
+    }
+    if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 15H7a4 4 0 0 1-.4-8 5 5 0 0 1 9.7 1.2A3.2 3.2 0 0 1 17.5 15Z" stroke="var(--ctp-subtext1)"/><path d="M8.5 18.5 7.5 21M12.5 18.5 11.5 21M16.5 18.5 15.5 21" stroke="var(--ctp-blue)"/></svg>`;
+    }
+    if ((c >= 71 && c <= 77) || c === 85 || c === 86) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round"><path d="M17.5 14.5H7a4 4 0 0 1-.4-8 5 5 0 0 1 9.7 1.2A3.2 3.2 0 0 1 17.5 14.5Z" stroke="var(--ctp-subtext1)"/><circle cx="8.5" cy="18.5" r="1" fill="var(--ctp-blue)"/><circle cx="12.5" cy="19.5" r="1" fill="var(--ctp-blue)"/><circle cx="16.5" cy="18.5" r="1" fill="var(--ctp-blue)"/></svg>`;
+    }
+    if (c >= 95) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 14.5H7a4 4 0 0 1-.4-8 5 5 0 0 1 9.7 1.2A3.2 3.2 0 0 1 17.5 14.5Z" stroke="var(--ctp-subtext1)"/><path d="m13 14.5-2.5 4h3l-2 4" stroke="var(--accent)"/></svg>`;
+    }
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="var(--ctp-subtext1)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 18H7a4 4 0 0 1-.4-8 5 5 0 0 1 9.7 1.2A3.2 3.2 0 0 1 17.5 18Z"/></svg>`;
+  }
+
+  function renderWidget(w) {
+    clearWidgetTimer();
+    const slot = $("#widget-slot");
+    if (!slot) return;
+    if (!w || !w.type) { slot.innerHTML = ""; return; }
+
+    if (w.type === "weather") {
+      let unit = "C";
+      try { unit = localStorage.getItem("search_wx_unit") === "F" ? "F" : "C"; } catch {}
+      const fmtT = (c) => `${Math.round(unit === "F" ? (c * 9 / 5 + 32) : c)}°`;
+      const drawWx = () => {
+        const days = w.daily || [];
+        const allMin = Math.min(...days.map(d => d.min), w.temp);
+        const allMax = Math.max(...days.map(d => d.max), w.temp + 1);
+        const span = Math.max(1, allMax - allMin);
+        const dayName = (iso, idx) => {
+          if (idx === 0) return "Today";
+          try { return new Date(iso + "T12:00:00").toLocaleDateString(undefined, { weekday: "short" }); }
+          catch { return iso.slice(5); }
+        };
+        slot.innerHTML = `<section class="widget-card fade-in">
+          <div class="wx-head">
+            <div class="wx-loc">${esc(w.city)}${w.country ? `<span>${esc(w.country)}</span>` : ""}</div>
+            <div class="wx-unit-toggle">
+              <button class="wx-unit-btn${unit === "C" ? " active" : ""}" type="button" data-wxu="C">°C</button>
+              <button class="wx-unit-btn${unit === "F" ? " active" : ""}" type="button" data-wxu="F">°F</button>
+            </div>
+          </div>
+          <div class="wx-hero">
+            <div class="wx-icon-lg">${wxIconSvg(w.code, w.is_day, 46)}</div>
+            <div class="wx-temp">${fmtT(w.temp)}</div>
+            <div class="wx-cond-col">
+              <div class="wx-cond">${esc(w.condition)}</div>
+              <div class="wx-stats">
+                <span>Feels ${fmtT(w.feels)}</span>
+                <span>Wind ${Math.round(w.wind)} km/h</span>
+                <span>Humidity ${w.humidity}%</span>
+              </div>
+            </div>
+          </div>
+          ${(w.hourly && w.hourly.length) ? `<div class="wx-hourly">${w.hourly.map((h, i) => `
+            <div class="wx-hr">
+              <span class="wx-hr-t">${i === 0 ? "Now" : esc(h.h)}</span>
+              ${wxIconSvg(h.c, 1, 20)}
+              <span class="wx-hr-v">${fmtT(h.t)}</span>
+              <span class="wx-hr-p">${h.p >= 15 ? `${h.p}%` : ""}</span>
+            </div>
+          `).join("")}</div>` : ""}
+          ${days.length ? `<div class="wx-daily">${days.map((d, i) => {
+            const leftPct = Math.max(0, Math.min(100, ((d.min - allMin) / span) * 100));
+            const widthPct = Math.max(8, Math.min(100 - leftPct, ((d.max - d.min) / span) * 100));
+            return `<div class="wx-day">
+              <span class="wx-day-n">${esc(dayName(d.d, i))}</span>
+              <span>${wxIconSvg(d.c, 1, 18)}</span>
+              <span class="wx-day-p">${d.p >= 15 ? `${d.p}%` : ""}</span>
+              <span class="wx-day-min">${fmtT(d.min)}</span>
+              <div class="wx-bar-track"><div class="wx-bar-fill" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%"></div></div>
+              <span class="wx-day-max">${fmtT(d.max)}</span>
+            </div>`;
+          }).join("")}</div>` : ""}
+        </section>`;
+        $$("[data-wxu]", slot).forEach(b => b.onclick = () => {
+          unit = b.dataset.wxu;
+          try { localStorage.setItem("search_wx_unit", unit); } catch {}
+          drawWx();
+        });
+      };
+      drawWx();
+      return;
+    }
+
+    if (w.type === "currency") {
+      let fromC = w.from, toC = w.to, rate = Number(w.rate) || 1;
+      const fmtVal = (v) => {
+        if (!Number.isFinite(v)) return "";
+        if (Math.abs(v) >= 100) return v.toFixed(2);
+        if (Math.abs(v) >= 1) return Number(v.toFixed(4)).toString();
+        return Number(v.toFixed(6)).toString();
+      };
+      const drawFx = (initAmt) => {
+        slot.innerHTML = `<section class="widget-card fade-in">
+          <div class="instant-label">Currency converter</div>
+          <div class="fx-row">
+            <div class="fx-box"><input id="fx-a" type="number" step="any" value="${esc(fmtVal(initAmt))}"><span class="fx-code">${esc(fromC)}</span></div>
+            <button id="fx-swap" class="fx-swap" type="button" title="Swap" aria-label="Swap">⇄</button>
+            <div class="fx-box"><input id="fx-b" type="number" step="any" value="${esc(fmtVal(initAmt * rate))}"><span class="fx-code">${esc(toC)}</span></div>
+          </div>
+          <div class="fx-note">1 ${esc(fromC)} = ${fmtVal(rate)} ${esc(toC)}${w.source ? ` · ${esc(w.source)}` : ""}</div>
+        </section>`;
+        const a = $("#fx-a", slot), b = $("#fx-b", slot);
+        a.oninput = () => { const v = parseFloat(a.value); b.value = Number.isFinite(v) ? fmtVal(v * rate) : ""; };
+        b.oninput = () => { const v = parseFloat(b.value); a.value = Number.isFinite(v) ? fmtVal(v / rate) : ""; };
+        $("#fx-swap", slot).onclick = () => {
+          const curA = parseFloat(a.value) || 1;
+          [fromC, toC] = [toC, fromC];
+          rate = 1 / rate;
+          drawFx(curA);
+        };
+      };
+      drawFx(Number(w.amount) || 1);
+      return;
+    }
+
+    if (w.type === "clock") {
+      slot.innerHTML = `<section class="widget-card fade-in">
+        <div class="instant-label">${esc(w.city)}${w.country ? ` · ${esc(w.country)}` : ""}</div>
+        <div id="clk-time" class="clk-time"></div>
+        <div id="clk-meta" class="clk-meta"></div>
+      </section>`;
+      const tick = () => {
+        const now = new Date();
+        try {
+          const tStr = new Intl.DateTimeFormat(undefined, { timeZone: w.tz, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(now);
+          const dStr = new Intl.DateTimeFormat(undefined, { timeZone: w.tz, weekday: "long", year: "numeric", month: "short", day: "numeric", timeZoneName: "short" }).format(now);
+          const elT = $("#clk-time", slot), elM = $("#clk-meta", slot);
+          if (elT) elT.textContent = tStr;
+          if (elM) elM.textContent = dStr;
+        } catch {}
+      };
+      tick();
+      activeWidgetTimer = setInterval(tick, 1000);
+      return;
+    }
+
+    if (w.type === "timer") {
+      const isSw = w.mode === "stopwatch";
+      let totalMs = (Number(w.seconds) || 300) * 1000;
+      let remMs = isSw ? 0 : totalMs;
+      let running = !isSw;
+      let lastTs = performance.now();
+      const fmtClock = (ms) => {
+        const clamped = Math.max(0, ms);
+        const h = Math.floor(clamped / 3600000);
+        const m = Math.floor((clamped % 3600000) / 60000);
+        const s = Math.floor((clamped % 60000) / 1000);
+        const pad = (n) => String(n).padStart(2, "0");
+        return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}${isSw ? "." + Math.floor((clamped % 1000) / 100) : ""}`;
+      };
+      const beep = () => {
+        try {
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+          const osc = ctx.createOscillator(), gain = ctx.createGain();
+          osc.type = "sine"; osc.frequency.value = 880;
+          gain.gain.setValueAtTime(0.12, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
+          osc.connect(gain); gain.connect(ctx.destination);
+          osc.start(); osc.stop(ctx.currentTime + 0.55);
+        } catch {}
+      };
+      slot.innerHTML = `<section class="widget-card fade-in">
+        <div class="instant-label">${esc(w.label || (isSw ? "Stopwatch" : "Timer"))}</div>
+        <div id="tmr-val" class="clk-time">${fmtClock(remMs)}</div>
+        ${!isSw ? '<div class="tmr-bar"><div id="tmr-fill" class="tmr-fill" style="width:100%"></div></div>' : ""}
+        <div class="tmr-controls">
+          <button id="tmr-toggle" class="btn primary" type="button">${running ? "Pause" : "Start"}</button>
+          <button id="tmr-reset" class="btn" type="button">Reset</button>
+          ${!isSw ? '<button id="tmr-plus" class="btn" type="button">+1m</button>' : ""}
+        </div>
+      </section>`;
+      const updateUi = () => {
+        const el = $("#tmr-val", slot);
+        if (el) el.textContent = fmtClock(remMs);
+        const fill = $("#tmr-fill", slot);
+        if (fill && totalMs > 0) fill.style.width = `${Math.max(0, Math.min(100, (remMs / totalMs) * 100))}%`;
+      };
+      activeWidgetTimer = setInterval(() => {
+        if (!running) return;
+        const now = performance.now();
+        const dt = now - lastTs; lastTs = now;
+        if (isSw) { remMs += dt; }
+        else {
+          remMs = Math.max(0, remMs - dt);
+          if (remMs === 0) {
+            running = false;
+            const tg = $("#tmr-toggle", slot);
+            if (tg) tg.textContent = "Start";
+            beep();
+          }
+        }
+        updateUi();
+      }, 100);
+      $("#tmr-toggle", slot).onclick = () => {
+        running = !running;
+        lastTs = performance.now();
+        $("#tmr-toggle", slot).textContent = running ? "Pause" : "Start";
+      };
+      $("#tmr-reset", slot).onclick = () => {
+        running = false;
+        remMs = isSw ? 0 : totalMs;
+        $("#tmr-toggle", slot).textContent = "Start";
+        updateUi();
+      };
+      if ($("#tmr-plus", slot)) {
+        $("#tmr-plus", slot).onclick = () => { totalMs += 60000; remMs += 60000; updateUi(); };
+      }
+      return;
+    }
+
+    if (w.type === "dictionary") {
+      slot.innerHTML = `<section class="widget-card fade-in">
+        <div class="dict-head">
+          <span class="dict-word">${esc(w.word)}</span>
+          ${w.phonetic ? `<span class="dict-phon">${esc(w.phonetic)}</span>` : ""}
+          ${w.audio ? '<button id="dict-play" class="ai-ctrl" type="button">Listen</button>' : ""}
+        </div>
+        ${(w.meanings || []).map(m => `
+          <div class="dict-pos">${esc(m.pos)}</div>
+          <ol class="dict-defs">${(m.defs || []).map(d => `<li>${esc(d)}</li>`).join("")}</ol>
+          ${(m.syns && m.syns.length) ? `<div class="dict-syns">${m.syns.map(s => `<button class="dict-syn" type="button" data-def="${esc(s)}">${esc(s)}</button>`).join("")}</div>` : ""}
+        `).join("")}
+      </section>`;
+      if ($("#dict-play", slot) && w.audio) {
+        $("#dict-play", slot).onclick = () => { try { new Audio(w.audio).play(); } catch {} };
+      }
+      $$("[data-def]", slot).forEach(b => b.onclick = () => {
+        if (curState) navigate({ ...curState, q: `define ${b.dataset.def}`, cat: "general", page: 1 }, true);
+      });
+      return;
+    }
+
+    if (w.type === "color") {
+      const hexToRgbHsl = (hex) => {
+        const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+        const rn = r / 255, gn = g / 255, bn = b / 255;
+        const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
+        let h = 0, s = 0, l = (max + min) / 2;
+        if (max !== min) {
+          const d = max - min;
+          s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+          h = max === rn ? (gn - bn) / d + (gn < bn ? 6 : 0) : max === gn ? (bn - rn) / d + 2 : (rn - gn) / d + 4;
+          h = Math.round(h * 60);
+        }
+        return { rgb: `rgb(${r}, ${g}, ${b})`, hsl: `hsl(${h}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)` };
+      };
+      const drawCol = (hex) => {
+        const { rgb, hsl } = hexToRgbHsl(hex);
+        slot.innerHTML = `<section class="widget-card fade-in">
+          <div class="instant-label">Color picker</div>
+          <div class="col-row">
+            <input id="col-inp" class="col-picker" type="color" value="${esc(hex)}">
+            <div class="col-chips">
+              <button class="btn" type="button" data-copy="${esc(hex)}">${esc(hex)}</button>
+              <button class="btn" type="button" data-copy="${esc(rgb)}">${esc(rgb)}</button>
+              <button class="btn" type="button" data-copy="${esc(hsl)}">${esc(hsl)}</button>
+            </div>
+          </div>
+        </section>`;
+        $("#col-inp", slot).oninput = (e) => drawCol(e.target.value);
+        bindDynamicInteractions();
+      };
+      drawCol(w.hex || "#f9e2af");
+      return;
+    }
   }
 
   // ---------- Render Search Payload into SPA Shell ----------
@@ -1178,6 +1628,7 @@ pub const APP_JS: str = r##"(() => {
     }
 
     $("#instant-slot").innerHTML = instHtml;
+    renderWidget(cat === "general" ? (data.widget || null) : null);
     $("#results-slot").innerHTML = bodyHtml;
 
     // Sidebar Infobox
@@ -1213,7 +1664,7 @@ pub const APP_JS: str = r##"(() => {
       if (!entries.some(e => e.isIntersecting)) return;
       if (loadingMore || !entry.__hasMore || seqAtBind !== navSeq) return;
       loadNextPage(entry, st, seqAtBind);
-    }, { rootMargin: "650px 0px" });
+    }, { rootMargin: "1200px 0px" });
     scrollObserver.observe(sentinel);
   }
 
@@ -1295,6 +1746,12 @@ pub const APP_JS: str = r##"(() => {
     $$(".img-card").forEach(card => {
       card.onclick = () => openLightbox(Number(card.dataset.lbi));
     });
+    // Zero-delay outbound DNS + TLS preconnect on hover/touchstart of result links
+    $$(".result .res-title a, .disc-item, .vid-card").forEach(a => {
+      const warm = () => preconnectOrigin(a.href);
+      a.addEventListener("mouseenter", warm, { once: true });
+      a.addEventListener("touchstart", warm, { once: true, passive: true });
+    });
     const mf = $("#map-frame");
     if (mf) {
       $$(".map-item").forEach(item => {
@@ -1319,6 +1776,7 @@ pub const APP_JS: str = r##"(() => {
       .then(data => {
         if (data && data.redirect) return data;
         tabCache.set(key, data);
+        persistTabL2();
         return data;
       })
       .finally(() => inFlight.delete(key));
@@ -1409,6 +1867,7 @@ pub const APP_JS: str = r##"(() => {
       };
       tab.addEventListener("mouseenter", prefetch);
       tab.addEventListener("focus", prefetch);
+      tab.addEventListener("touchstart", prefetch, { passive: true });
     });
 
     const topForm = $("#search-form");
@@ -1482,9 +1941,16 @@ pub const APP_JS: str = r##"(() => {
   }
 
   const acList = $("#ac-list");
-  let acIdx = -1, acTimer = null, acItems = [];
+  let acIdx = -1, acTimer = null, acPrefetchTimer = null, acItems = [];
   if (qInput && acList) {
-    const closeAc = () => { acList.classList.remove("open"); acIdx = -1; };
+    const closeAc = () => { acList.classList.remove("open"); acIdx = -1; clearTimeout(acPrefetchTimer); };
+    const speculativeWarm = (val) => {
+      clearTimeout(acPrefetchTimer);
+      if (!curState || !val || val.startsWith("!") || val.endsWith(" ")) return;
+      const targetSt = { ...curState, q: val, page: 1 };
+      if (tabCache.has(cacheKey(targetSt))) return;
+      acPrefetchTimer = setTimeout(() => fetchSearch(targetSt).catch(() => {}), 160);
+    };
     const renderAc = (items) => {
       acItems = items || [];
       acIdx = -1;
@@ -1499,14 +1965,18 @@ pub const APP_JS: str = r##"(() => {
       clearTimeout(acTimer);
       const v = qInput.value.trim();
       if (v.length < 2 && !v.startsWith("!")) return closeAc();
+      const cacheK = v.toLowerCase();
+      if (acCache.has(cacheK)) { renderAc(acCache.get(cacheK)); return; }
       acTimer = setTimeout(async () => {
         try {
           const r = await fetch(`/autocompleter?q=${encodeURIComponent(v)}`);
           if (!r.ok) return;
           const data = await r.json();
-          renderAc(Array.isArray(data) && Array.isArray(data[1]) ? data[1] : []);
+          const list = Array.isArray(data) && Array.isArray(data[1]) ? data[1] : [];
+          acCache.set(cacheK, list);
+          if (qInput.value.trim().toLowerCase() === cacheK) renderAc(list);
         } catch {}
-      }, 90);
+      }, 80);
     });
     const submitAc = (val) => {
       qInput.value = val;
@@ -1522,16 +1992,22 @@ pub const APP_JS: str = r##"(() => {
         e.preventDefault();
         acIdx = (acIdx + 1) % acItems.length;
         $$("li", acList).forEach((el, i) => el.classList.toggle("active", i === acIdx));
+        speculativeWarm(acItems[acIdx]);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         acIdx = (acIdx - 1 + acItems.length) % acItems.length;
         $$("li", acList).forEach((el, i) => el.classList.toggle("active", i === acIdx));
+        speculativeWarm(acItems[acIdx]);
       } else if (e.key === "Enter" && acIdx >= 0) {
         e.preventDefault();
         submitAc(acItems[acIdx]);
       } else if (e.key === "Escape") {
         closeAc();
       }
+    });
+    acList.addEventListener("mouseover", (e) => {
+      const li = e.target.closest("li");
+      if (li) speculativeWarm(acItems[Number(li.dataset.i)]);
     });
     acList.addEventListener("mousedown", (e) => {
       const li = e.target.closest("li");
@@ -1628,6 +2104,7 @@ pub const APP_JS: str = r##"(() => {
       } else if (event === "done") {
         body.innerHTML = renderMd(state.raw, state.sources, false);
         aiCache.set(query, state);
+        persistAiL2();
         syncAiCollapse(false);
       } else if (event === "error") {
         body.innerHTML = `<p style="color:var(--ctp-red)">${esc(d.message || "Could not generate answer.")}</p>`;
@@ -2040,10 +2517,15 @@ pub const APP_JS: str = r##"(() => {
 
   // ---------- Initial Hydration (runs last so every const/let/handler is initialized) ----------
   if (curState) {
+    if (window.__LOCAL_WIDGET__) renderWidget(window.__LOCAL_WIDGET__);
+    const initKey = cacheKey(curState);
     if (window.__INITIAL_DATA__) {
-      const initKey = cacheKey(curState);
       tabCache.set(initKey, window.__INITIAL_DATA__);
+      persistTabL2();
       renderResultsPayload(window.__INITIAL_DATA__, curState);
+    } else if (tabCache.has(initKey)) {
+      // Instant 0ms hydration from sessionStorage L2 cache even on hard reload or Omnibox re-search!
+      renderResultsPayload(tabCache.get(initKey), curState);
     } else if (curState.q) {
       navigate(curState, false);
     }

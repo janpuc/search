@@ -1,0 +1,723 @@
+/// Live instant widgets: Weather (Open-Meteo), Currency & Crypto (Frankfurter + Coinbase),
+/// Dictionary (dictionaryapi.dev), World Clock, Timer/Stopwatch, and Interactive Color Picker.
+namespace search
+
+pub struct CityCoord {
+    pub key: str
+    pub name: str
+    pub country: str
+    pub lat: str
+    pub lon: str
+    pub tz: str
+}
+
+/// Fast zero-latency built-in lookup for 60+ major Polish & world cities (skips geocoding roundtrip!).
+priv fn lookup_known_city(raw_name: str) -> Option<CityCoord> {
+    let k = normalize_city_key(raw_name)
+    let cities: [CityCoord; 58] = [
+        CityCoord { key: "krakow", name: "Kraków", country: "Poland", lat: "50.0647", lon: "19.9450", tz: "Europe/Warsaw" },
+        CityCoord { key: "cracow", name: "Kraków", country: "Poland", lat: "50.0647", lon: "19.9450", tz: "Europe/Warsaw" },
+        CityCoord { key: "warszawa", name: "Warsaw", country: "Poland", lat: "52.2297", lon: "21.0122", tz: "Europe/Warsaw" },
+        CityCoord { key: "warsaw", name: "Warsaw", country: "Poland", lat: "52.2297", lon: "21.0122", tz: "Europe/Warsaw" },
+        CityCoord { key: "gdansk", name: "Gdańsk", country: "Poland", lat: "54.3520", lon: "18.6466", tz: "Europe/Warsaw" },
+        CityCoord { key: "wroclaw", name: "Wrocław", country: "Poland", lat: "51.1079", lon: "17.0385", tz: "Europe/Warsaw" },
+        CityCoord { key: "poznan", name: "Poznań", country: "Poland", lat: "52.4064", lon: "16.9252", tz: "Europe/Warsaw" },
+        CityCoord { key: "lodz", name: "Łódź", country: "Poland", lat: "51.7592", lon: "19.4560", tz: "Europe/Warsaw" },
+        CityCoord { key: "katowice", name: "Katowice", country: "Poland", lat: "50.2649", lon: "19.0238", tz: "Europe/Warsaw" },
+        CityCoord { key: "zakopane", name: "Zakopane", country: "Poland", lat: "49.2992", lon: "19.9496", tz: "Europe/Warsaw" },
+        CityCoord { key: "lublin", name: "Lublin", country: "Poland", lat: "51.2465", lon: "22.5684", tz: "Europe/Warsaw" },
+        CityCoord { key: "szczecin", name: "Szczecin", country: "Poland", lat: "53.4285", lon: "14.5528", tz: "Europe/Warsaw" },
+        CityCoord { key: "rzeszow", name: "Rzeszów", country: "Poland", lat: "50.0412", lon: "21.9991", tz: "Europe/Warsaw" },
+        CityCoord { key: "london", name: "London", country: "United Kingdom", lat: "51.5074", lon: "-0.1278", tz: "Europe/London" },
+        CityCoord { key: "londyn", name: "London", country: "United Kingdom", lat: "51.5074", lon: "-0.1278", tz: "Europe/London" },
+        CityCoord { key: "paris", name: "Paris", country: "France", lat: "48.8566", lon: "2.3522", tz: "Europe/Paris" },
+        CityCoord { key: "paryz", name: "Paris", country: "France", lat: "48.8566", lon: "2.3522", tz: "Europe/Paris" },
+        CityCoord { key: "berlin", name: "Berlin", country: "Germany", lat: "52.5200", lon: "13.4050", tz: "Europe/Berlin" },
+        CityCoord { key: "munich", name: "Munich", country: "Germany", lat: "48.1351", lon: "11.5820", tz: "Europe/Berlin" },
+        CityCoord { key: "vienna", name: "Vienna", country: "Austria", lat: "48.2082", lon: "16.3738", tz: "Europe/Vienna" },
+        CityCoord { key: "wieden", name: "Vienna", country: "Austria", lat: "48.2082", lon: "16.3738", tz: "Europe/Vienna" },
+        CityCoord { key: "prague", name: "Prague", country: "Czechia", lat: "50.0755", lon: "14.4378", tz: "Europe/Prague" },
+        CityCoord { key: "praga", name: "Prague", country: "Czechia", lat: "50.0755", lon: "14.4378", tz: "Europe/Prague" },
+        CityCoord { key: "amsterdam", name: "Amsterdam", country: "Netherlands", lat: "52.3676", lon: "4.9041", tz: "Europe/Amsterdam" },
+        CityCoord { key: "brussels", name: "Brussels", country: "Belgium", lat: "50.8503", lon: "4.3517", tz: "Europe/Brussels" },
+        CityCoord { key: "bruksela", name: "Brussels", country: "Belgium", lat: "50.8503", lon: "4.3517", tz: "Europe/Brussels" },
+        CityCoord { key: "rome", name: "Rome", country: "Italy", lat: "41.9028", lon: "12.4964", tz: "Europe/Rome" },
+        CityCoord { key: "rzym", name: "Rome", country: "Italy", lat: "41.9028", lon: "12.4964", tz: "Europe/Rome" },
+        CityCoord { key: "milan", name: "Milan", country: "Italy", lat: "45.4642", lon: "9.1900", tz: "Europe/Rome" },
+        CityCoord { key: "madrid", name: "Madrid", country: "Spain", lat: "40.4168", lon: "-3.7038", tz: "Europe/Madrid" },
+        CityCoord { key: "barcelona", name: "Barcelona", country: "Spain", lat: "41.3874", lon: "2.1686", tz: "Europe/Madrid" },
+        CityCoord { key: "lisbon", name: "Lisbon", country: "Portugal", lat: "38.7223", lon: "-9.1393", tz: "Europe/Lisbon" },
+        CityCoord { key: "zurich", name: "Zurich", country: "Switzerland", lat: "47.3769", lon: "8.5417", tz: "Europe/Zurich" },
+        CityCoord { key: "stockholm", name: "Stockholm", country: "Sweden", lat: "59.3293", lon: "18.0686", tz: "Europe/Stockholm" },
+        CityCoord { key: "oslo", name: "Oslo", country: "Norway", lat: "59.9139", lon: "10.7522", tz: "Europe/Oslo" },
+        CityCoord { key: "copenhagen", name: "Copenhagen", country: "Denmark", lat: "55.6761", lon: "12.5683", tz: "Europe/Copenhagen" },
+        CityCoord { key: "dublin", name: "Dublin", country: "Ireland", lat: "53.3498", lon: "-6.2603", tz: "Europe/Dublin" },
+        CityCoord { key: "athens", name: "Athens", country: "Greece", lat: "37.9838", lon: "23.7275", tz: "Europe/Athens" },
+        CityCoord { key: "budapest", name: "Budapest", country: "Hungary", lat: "47.4979", lon: "19.0402", tz: "Europe/Budapest" },
+        CityCoord { key: "istanbul", name: "Istanbul", country: "Turkey", lat: "41.0082", lon: "28.9784", tz: "Europe/Istanbul" },
+        CityCoord { key: "new york", name: "New York", country: "United States", lat: "40.7128", lon: "-74.0060", tz: "America/New_York" },
+        CityCoord { key: "nyc", name: "New York", country: "United States", lat: "40.7128", lon: "-74.0060", tz: "America/New_York" },
+        CityCoord { key: "nowy jork", name: "New York", country: "United States", lat: "40.7128", lon: "-74.0060", tz: "America/New_York" },
+        CityCoord { key: "san francisco", name: "San Francisco", country: "United States", lat: "37.7749", lon: "-122.4194", tz: "America/Los_Angeles" },
+        CityCoord { key: "sf", name: "San Francisco", country: "United States", lat: "37.7749", lon: "-122.4194", tz: "America/Los_Angeles" },
+        CityCoord { key: "los angeles", name: "Los Angeles", country: "United States", lat: "34.0522", lon: "-118.2437", tz: "America/Los_Angeles" },
+        CityCoord { key: "chicago", name: "Chicago", country: "United States", lat: "41.8781", lon: "-87.6298", tz: "America/Chicago" },
+        CityCoord { key: "seattle", name: "Seattle", country: "United States", lat: "47.6062", lon: "-122.3321", tz: "America/Los_Angeles" },
+        CityCoord { key: "toronto", name: "Toronto", country: "Canada", lat: "43.6532", lon: "-79.3832", tz: "America/Toronto" },
+        CityCoord { key: "tokyo", name: "Tokyo", country: "Japan", lat: "35.6762", lon: "139.6503", tz: "Asia/Tokyo" },
+        CityCoord { key: "tokio", name: "Tokyo", country: "Japan", lat: "35.6762", lon: "139.6503", tz: "Asia/Tokyo" },
+        CityCoord { key: "seoul", name: "Seoul", country: "South Korea", lat: "37.5665", lon: "126.9780", tz: "Asia/Seoul" },
+        CityCoord { key: "singapore", name: "Singapore", country: "Singapore", lat: "1.3521", lon: "103.8198", tz: "Asia/Singapore" },
+        CityCoord { key: "hong kong", name: "Hong Kong", country: "Hong Kong", lat: "22.3193", lon: "114.1694", tz: "Asia/Hong_Kong" },
+        CityCoord { key: "sydney", name: "Sydney", country: "Australia", lat: "-33.8688", lon: "151.2093", tz: "Australia/Sydney" },
+        CityCoord { key: "dubai", name: "Dubai", country: "UAE", lat: "25.2048", lon: "55.2708", tz: "Asia/Dubai" },
+        CityCoord { key: "reykjavik", name: "Reykjavik", country: "Iceland", lat: "64.1466", lon: "-21.9426", tz: "Atlantic/Reykjavik" },
+        CityCoord { key: "utc", name: "UTC", country: "Universal Time", lat: "0", lon: "0", tz: "UTC" },
+    ]
+    for i in 0u64..cities.len {
+        if cities[i].key == k { return .Some(cities[i].clone()) }
+    }
+    .None
+}
+
+priv fn normalize_city_key(raw: str) -> str {
+    let s = lower_ascii(raw.trim())
+    s.replace("ó", "o").replace("Ó", "o")
+     .replace("ł", "l").replace("Ł", "l")
+     .replace("ą", "a").replace("Ą", "a")
+     .replace("ć", "c").replace("Ć", "c")
+     .replace("ę", "e").replace("Ę", "e")
+     .replace("ń", "n").replace("Ń", "n")
+     .replace("ś", "s").replace("Ś", "s")
+     .replace("ź", "z").replace("Ź", "z")
+     .replace("ż", "z").replace("Ż", "z")
+     .replace("ü", "u").replace("ö", "o").replace("ä", "a").replace("é", "e")
+}
+
+// ---------- Intent detection for zero-latency local widgets (Clock, Timer, Color) ----------
+
+/// Local interactive widgets (0ms, no upstream HTTP): World Clock, Timer/Stopwatch, Color Picker.
+pub fn evaluate_local_widget(query: str) -> str {
+    let q = query.trim()
+    if q.is_empty() { return "" }
+    let lo = lower_ascii(q)
+
+    // 1. Timer / Stopwatch (`timer 5m`, `timer 10 minutes`, `stopwatch`, `minutnik 3m`, `stoper`)
+    if lo == "stopwatch" || lo == "stoper" {
+        return "{\"type\":\"timer\",\"mode\":\"stopwatch\",\"seconds\":0,\"label\":\"Stopwatch\"}"
+    }
+    if lo == "timer" || lo == "minutnik" {
+        return "{\"type\":\"timer\",\"mode\":\"countdown\",\"seconds\":300,\"label\":\"Timer\"}"
+    }
+    let timer_rest = ""
+    if lo.starts_with("timer ") { timer_rest = lo[6u64..lo.len()].trim() }
+    else if lo.starts_with("set timer ") { timer_rest = lo[10u64..lo.len()].trim() }
+    else if lo.starts_with("minutnik ") { timer_rest = lo[9u64..lo.len()].trim() }
+    else if lo.starts_with("countdown ") { timer_rest = lo[10u64..lo.len()].trim() }
+    if !timer_rest.is_empty() {
+        let secs = parse_duration_seconds(timer_rest)
+        if secs > 0u64 && secs <= 86400u64 {
+            return "{\"type\":\"timer\",\"mode\":\"countdown\",\"seconds\":$secs,\"label\":\"Timer\"}"
+        }
+    }
+
+    // 2. World Clock (`time in tokyo`, `czas w nowym jorku`, `tokyo time`, `time now`, `utc time`)
+    if lo == "time" || lo == "time now" || lo == "current time" || lo == "ktora godzina" || lo == "która godzina" {
+        return "{\"type\":\"clock\",\"city\":\"Kraków\",\"country\":\"Poland\",\"tz\":\"Europe/Warsaw\"}"
+    }
+    let clock_city = ""
+    for pref in ["time in ", "current time in ", "what time is it in ", "czas w ", "godzina w ", "time "] {
+        if lo.starts_with(pref) && q.len() > pref.len() + 1u64 {
+            clock_city = q[pref.len()..q.len()].trim()
+            break
+        }
+    }
+    if clock_city.is_empty() && lo.ends_with(" time") && q.len() > 6u64 {
+        clock_city = q[0u64..q.len() - 5u64].trim()
+    }
+    if !clock_city.is_empty() {
+        while clock_city.ends_with("?") && clock_city.len() > 1u64 {
+            clock_city = clock_city[0u64..clock_city.len() - 1u64].trim()
+        }
+        if lookup_known_city(clock_city) is .Some(c) {
+            let b = std.bytes.Bytes.with_capacity(160u64)
+            b.push_str("{\"type\":\"clock\",\"city\":")
+            push_json_str(mut b, c.name)
+            b.push_str(",\"country\":")
+            push_json_str(mut b, c.country)
+            b.push_str(",\"tz\":")
+            push_json_str(mut b, c.tz)
+            b.push_byte('}')
+            return b.to_str() ?? ""
+        }
+    }
+
+    // 3. Interactive Color Picker (`color picker`, `colour picker`, `#f9e2af`)
+    if lo == "color picker" || lo == "colour picker" || lo == "hex color" || lo == "rgb picker" {
+        return "{\"type\":\"color\",\"hex\":\"#f9e2af\"}"
+    }
+    if q.starts_with("#") && (q.len() == 4u64 || q.len() == 7u64) {
+        let valid = true
+        let qv = std.bytes.of_str(q)
+        for i in 1u64..qv.len() {
+            if hex_nibble(qv[i]) == 255u8 { valid = false; break }
+        }
+        if valid {
+            let full = if q.len() == 4u64 {
+                let c1 = q[1u64..2u64]
+                let c2 = q[2u64..3u64]
+                let c3 = q[3u64..4u64]
+                "#$c1$c1$c2$c2$c3$c3"
+            } else {
+                lower_ascii(q)
+            }
+            return "{\"type\":\"color\",\"hex\":${std.json.encode(full)}}"
+        }
+    }
+
+    ""
+}
+
+priv fn parse_duration_seconds(s: str) -> u64 {
+    let cleaned = s.replace("for ", "").replace("and ", " ").trim()
+    let total: u64 = 0u64
+    let toks = cleaned.split(" ")
+    let i: u64 = 0u64
+    while i < toks.len() {
+        let t = toks[i].trim()
+        if t.is_empty() { i += 1u64; continue }
+        // Handle compact forms like `5m`, `30s`, `1h`, `2m30s`
+        let num_end: u64 = 0u64
+        let tv = std.bytes.of_str(t)
+        while num_end < tv.len() && is_ascii_digit(tv[num_end]) { num_end += 1u64 }
+        if num_end > 0u64 {
+            let n = std.num.parse_u64(t[0u64..num_end].clone()) ?? 0u64
+            let unit = if num_end < t.len() {
+                t[num_end..t.len()].clone()
+            } else if i + 1u64 < toks.len() {
+                i += 1u64
+                toks[i].trim()
+            } else {
+                "m"
+            }
+            if unit == "h" || unit.starts_with("hr") || unit.starts_with("hour") || unit.starts_with("godz") {
+                total += n * 3600u64
+            } else if unit == "s" || unit.starts_with("sec") || unit.starts_with("sek") {
+                total += n
+            } else {
+                total += n * 60u64
+            }
+        }
+        i += 1u64
+    }
+    total
+}
+
+// ---------- Live Network Widgets: Weather, Currency/Crypto, Dictionary ----------
+
+/// Detect weather query and extract city name (`""` if not a weather query; `"Kraków"` for bare `weather`/`pogoda`).
+pub fn extract_weather_city(query: str) -> Option<str> {
+    let q = query.trim()
+    while q.ends_with("?") && q.len() > 1u64 { q = q[0u64..q.len() - 1u64].trim() }
+    let lo = lower_ascii(q)
+    if lo == "weather" || lo == "pogoda" || lo == "forecast" || lo == "prognoza pogody" || lo == "weather today" || lo == "pogoda dzis" || lo == "pogoda dziś" {
+        return .Some("Kraków")
+    }
+    for pref in ["weather in ", "weather for ", "weather ", "forecast in ", "forecast ", "pogoda w ", "pogoda ", "prognoza pogody ", "temperature in ", "temperatura w "] {
+        if lo.starts_with(pref) && q.len() > pref.len() + 1u64 {
+            let rest = q[pref.len()..q.len()].trim()
+            let rlo = lower_ascii(rest)
+            if rlo == "today" || rlo == "tomorrow" || rlo == "dzis" || rlo == "dziś" || rlo == "jutro" {
+                return .Some("Kraków")
+            }
+            // Strip trailing ` today` / ` tomorrow` / ` forecast`
+            for suf in [" today", " tomorrow", " forecast", " dzis", " dziś", " jutro", " 7 days", " weekly"] {
+                if lower_ascii(rest).ends_with(suf) && rest.len() > suf.len() + 1u64 {
+                    rest = rest[0u64..rest.len() - suf.len()].trim()
+                }
+            }
+            if !rest.is_empty() && rest.len() <= 48u64 { return .Some(rest) }
+        }
+    }
+    for suf in [" weather", " forecast", " pogoda"] {
+        if lo.ends_with(suf) && q.len() > suf.len() + 2u64 {
+            let rest = q[0u64..q.len() - suf.len()].trim()
+            if split_tokens(rest).len() <= 3u64 { return .Some(rest) }
+        }
+    }
+    .None
+}
+
+priv fn wmo_condition(code: i64) -> str {
+    if code == 0i64 { "Clear sky" }
+    else if code == 1i64 { "Mainly clear" }
+    else if code == 2i64 { "Partly cloudy" }
+    else if code == 3i64 { "Overcast" }
+    else if code == 45i64 || code == 48i64 { "Fog" }
+    else if code >= 51i64 && code <= 55i64 { "Drizzle" }
+    else if code == 56i64 || code == 57i64 { "Freezing drizzle" }
+    else if code >= 61i64 && code <= 65i64 { "Rain" }
+    else if code == 66i64 || code == 67i64 { "Freezing rain" }
+    else if code >= 71i64 && code <= 77i64 { "Snow" }
+    else if code >= 80i64 && code <= 82i64 { "Rain showers" }
+    else if code == 85i64 || code == 86i64 { "Snow showers" }
+    else if code >= 95i64 { "Thunderstorm" }
+    else { "Cloudy" }
+}
+
+priv fn fetch_weather_widget(city_raw: str) -> str needs { http.Client } {
+    // 1. Resolve city coordinates (instant from built-in table, or 1 fast Open-Meteo geocode call)
+    let city = match lookup_known_city(city_raw) {
+        .Some(c) => c
+        .None => {
+            let gu = "https://geocoding-api.open-meteo.com/v1/search?name=${url_encode(city_raw)}&count=1&language=en&format=json"
+            let greq = http.ClientRequest.get(gu)
+                .with_timeout(http.ClientTimeout { connect_ms: 600u64, headers_ms: 900u64, total_ms: 1100u64, idle_ms: 700u64 })
+                .with_max_response_bytes(32_768u64)
+            let gresp = match try { http.Client.execute(greq)? } {
+                .Ok(r) => r
+                .Err(_) => return ""
+            }
+            if gresp.status != 200u16 { return "" }
+            let resolved: Option<CityCoord> = try {
+                let cur = std.json.Cursor.new(gresp.body.view_of())
+                let arr = cur.field("results")?
+                if arr.next_elem()? is .Some(it) {
+                    let nm = it.str_or("name", city_raw)?
+                    let co = it.str_or("country", "")?
+                    let lat = it.f64_or("latitude", 0.0)?
+                    let lon = it.f64_or("longitude", 0.0)?
+                    let tz = it.str_or("timezone", "UTC")?
+                    .Some(CityCoord {
+                        key: lower_ascii(nm),
+                        name: nm,
+                        country: co,
+                        lat: format_f64_clean(lat),
+                        lon: format_f64_clean(lon),
+                        tz,
+                    })
+                } else {
+                    .None
+                }
+            } catch { _ => .None }
+            match resolved {
+                .Some(c) => c
+                .None => return ""
+            }
+        }
+    }
+
+    // 2. Fetch current + hourly + 7-day forecast from Open-Meteo (zero API key, ~80ms)
+    let fu = "https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,is_day&hourly=temperature_2m,precipitation_probability,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7"
+    let freq = http.ClientRequest.get(fu)
+        .with_timeout(http.ClientTimeout { connect_ms: 600u64, headers_ms: 1000u64, total_ms: 1300u64, idle_ms: 800u64 })
+        .with_max_response_bytes(131_072u64)
+    let fresp = match try { http.Client.execute(freq)? } {
+        .Ok(r) => r
+        .Err(_) => return ""
+    }
+    if fresp.status != 200u16 { return "" }
+
+    try {
+        let cur = std.json.Cursor.new(fresp.body.view_of())
+        let c_obj = cur.field("current")?
+        let cur_time = c_obj.str_or("time", "")?
+        let temp = c_obj.f64_or("temperature_2m", 0.0)?
+        let feels = c_obj.f64_or("apparent_temperature", temp)?
+        let hum = c_obj.i64_or("relative_humidity_2m", 0i64)?
+        let wind = c_obj.f64_or("wind_speed_10m", 0.0)?
+        let precip = c_obj.f64_or("precipitation", 0.0)?
+        let wcode = c_obj.i64_or("weather_code", 0i64)?
+        let is_day = c_obj.i64_or("is_day", 1i64)?
+
+        // Parse hourly arrays
+        let h_obj = cur.field("hourly")?
+        let h_times: Vec<str> = []
+        let h_temps: Vec<f64> = []
+        let h_probs: Vec<i64> = []
+        let h_codes: Vec<i64> = []
+        let ht = h_obj.field("time")?
+        while ht.next_elem()? is .Some(el) { h_times.push(el.as_str()?) }
+        let htp = h_obj.field("temperature_2m")?
+        while htp.next_elem()? is .Some(el) { h_temps.push(el.as_f64()?) }
+        let hpr = h_obj.field("precipitation_probability")?
+        while hpr.next_elem()? is .Some(el) { h_probs.push(el.as_i64() ?? 0i64) }
+        let hwc = h_obj.field("weather_code")?
+        while hwc.next_elem()? is .Some(el) { h_codes.push(el.as_i64() ?? 0i64) }
+
+        // Find index of current hour prefix (e.g. "2026-12-27T21")
+        let start_h: u64 = 0u64
+        if cur_time.len() >= 13u64 {
+            let pref = cur_time[0u64..13u64]
+            for i in 0u64..h_times.len() {
+                if h_times[i].starts_with(pref) { start_h = i; break }
+            }
+        }
+
+        // Parse daily arrays (7 days)
+        let d_obj = cur.field("daily")?
+        let d_dates: Vec<str> = []
+        let d_codes: Vec<i64> = []
+        let d_max: Vec<f64> = []
+        let d_min: Vec<f64> = []
+        let d_prob: Vec<i64> = []
+        let dt = d_obj.field("time")?
+        while dt.next_elem()? is .Some(el) { d_dates.push(el.as_str()?) }
+        let dc = d_obj.field("weather_code")?
+        while dc.next_elem()? is .Some(el) { d_codes.push(el.as_i64() ?? 0i64) }
+        let dmx = d_obj.field("temperature_2m_max")?
+        while dmx.next_elem()? is .Some(el) { d_max.push(el.as_f64()?) }
+        let dmn = d_obj.field("temperature_2m_min")?
+        while dmn.next_elem()? is .Some(el) { d_min.push(el.as_f64()?) }
+        let dpr = d_obj.field("precipitation_probability_max")?
+        while dpr.next_elem()? is .Some(el) { d_prob.push(el.as_i64() ?? 0i64) }
+
+        let out = std.bytes.Bytes.with_capacity(2048u64)
+        out.push_str("{\"type\":\"weather\",\"city\":")
+        push_json_str(mut out, city.name)
+        out.push_str(",\"country\":")
+        push_json_str(mut out, city.country)
+        out.push_str(",\"condition\":")
+        push_json_str(mut out, wmo_condition(wcode))
+        out.push_str(",\"temp\":${format_f64_clean(temp)},\"feels\":${format_f64_clean(feels)},\"humidity\":$hum,\"wind\":${format_f64_clean(wind)},\"precip\":${format_f64_clean(precip)},\"code\":$wcode,\"is_day\":$is_day,\"hourly\":[")
+        let h_end = std.num.min(start_h + 12u64, std.num.min(h_times.len(), std.num.min(h_temps.len(), h_codes.len())))
+        let first_h = true
+        for i in start_h..h_end {
+            if !first_h { out.push_byte(',') }
+            first_h = false
+            let hr = if h_times[i].len() >= 16u64 { h_times[i][11u64..16u64].clone() } else { h_times[i].clone() }
+            let pp = if i < h_probs.len() { h_probs[i] } else { 0i64 }
+            out.push_str("{\"h\":")
+            push_json_str(mut out, hr)
+            out.push_str(",\"t\":${format_f64_clean(h_temps[i])},\"p\":$pp,\"c\":${h_codes[i]}}")
+        }
+        out.push_str("],\"daily\":[")
+        let d_len = std.num.min(7u64, std.num.min(d_dates.len(), std.num.min(d_max.len(), d_min.len())))
+        for i in 0u64..d_len {
+            if i > 0u64 { out.push_byte(',') }
+            let cc = if i < d_codes.len() { d_codes[i] } else { 0i64 }
+            let pp = if i < d_prob.len() { d_prob[i] } else { 0i64 }
+            out.push_str("{\"d\":")
+            push_json_str(mut out, d_dates[i])
+            out.push_str(",\"c\":$cc,\"min\":${format_f64_clean(d_min[i])},\"max\":${format_f64_clean(d_max[i])},\"p\":$pp}")
+        }
+        out.push_str("]}")
+        out.to_str() ?? ""
+    } catch { _ => "" }
+}
+
+// ---------- Live Currency & Crypto Converter ----------
+
+priv fn is_fiat_code(s: str) -> bool {
+    for c in ["USD", "EUR", "PLN", "GBP", "CHF", "JPY", "CZK", "CAD", "AUD", "SEK", "NOK", "DKK", "HUF", "CNY", "KRW", "INR", "BRL", "MXN", "TRY", "UAH", "ILS", "SGD", "HKD", "NZD"] {
+        if s == c { return true }
+    }
+    false
+}
+
+priv fn is_crypto_code(s: str) -> bool {
+    for c in ["BTC", "ETH", "SOL", "DOGE", "XRP", "ADA", "LTC", "AVAX", "LINK", "DOT"] {
+        if s == c { return true }
+    }
+    false
+}
+
+priv fn norm_currency_tok(tok: str) -> str {
+    let u = upper_ascii(tok.trim())
+    if u == "ZLOTY" || u == "ZŁOTY" || u == "ZL" || u == "ZŁ" { return "PLN" }
+    if u == "DOLLAR" || u == "DOLLARS" || u == "$" { return "USD" }
+    if u == "EURO" || u == "EUROS" || u == "€" { return "EUR" }
+    if u == "POUND" || u == "POUNDS" || u == "£" { return "GBP" }
+    if u == "BITCOIN" { return "BTC" }
+    if u == "ETHEREUM" { return "ETH" }
+    if u == "SOLANA" { return "SOL" }
+    u
+}
+
+priv fn upper_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b = std.bytes.of_str(s)
+    for i in 0u64..b.len() {
+        let c = b[i]
+        if c >= 'a' && c <= 'z' { out.push_byte(c - 32u8) } else { out.push_byte(c) }
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Parse currency/crypto query into `(amount, from_code, to_code)`.
+pub fn parse_currency_query(query: str) -> Option<(f64, str, str)> {
+    let q = query.trim().replace(",", ".")
+    // Support `$100 to pln` or `€50 in usd`
+    if q.starts_with("$") { q = "${q[1u64..q.len()]} USD" }
+    else if q.starts_with("€") { q = "${q[3u64..q.len()]} EUR" }
+    else if q.starts_with("£") { q = "${q[2u64..q.len()]} GBP" }
+
+    let raw_toks = q.split(" ")
+    let toks: Vec<str> = []
+    for t in raw_toks {
+        let tr = t.trim()
+        if !tr.is_empty() { toks.push(tr) }
+    }
+    if toks.len() < 2u64 || toks.len() > 5u64 { return .None }
+
+    // `btc price` / `eth price`
+    if toks.len() == 2u64 && lower_ascii(toks[1]) == "price" {
+        let c = norm_currency_tok(toks[0])
+        if is_crypto_code(c) { return .Some((1.0, c, "USD")) }
+    }
+
+    // Check `[amount] FROM [to|in|na|=] TO`
+    let idx: u64 = 0u64
+    let amt: f64 = 1.0
+    if try { std.num.parse_f64(toks[0])? } is .Ok(v) {
+        if v <= 0.0 || v > 1_000_000_000_000.0 { return .None }
+        amt = v
+        idx = 1u64
+    }
+    if idx >= toks.len() { return .None }
+    let from_c = norm_currency_tok(toks[idx])
+    idx += 1u64
+    if idx < toks.len() {
+        let mid = lower_ascii(toks[idx])
+        if mid == "to" || mid == "in" || mid == "na" || mid == "w" || mid == "=" || mid == "->" {
+            idx += 1u64
+        }
+    }
+    if idx != toks.len() - 1u64 { return .None }
+    let to_c = norm_currency_tok(toks[idx])
+    if from_c == to_c { return .None }
+    if (is_fiat_code(from_c) || is_crypto_code(from_c)) && (is_fiat_code(to_c) || is_crypto_code(to_c)) {
+        return .Some((amt, from_c, to_c))
+    }
+    .None
+}
+
+priv fn fetch_fiat_rate(from_c: str, to_c: str) -> Option<(f64, str)> needs { http.Client } {
+    let u = "https://api.frankfurter.dev/v1/latest?base=$from_c&symbols=$to_c"
+    let req = http.ClientRequest.get(u)
+        .with_timeout(http.ClientTimeout { connect_ms: 500u64, headers_ms: 850u64, total_ms: 1100u64, idle_ms: 600u64 })
+        .with_max_response_bytes(16_384u64)
+    let resp = try { http.Client.execute(req)? } catch { _ => return .None }
+    if resp.status != 200u16 { return .None }
+    try {
+        let cur = std.json.Cursor.new(resp.body.view_of())
+        let dt = cur.str_or("date", "")?
+        let rates = cur.field("rates")?
+        let r = rates.f64_or(to_c, 0.0)?
+        if r > 0.0 { .Some((r, dt)) } else { .None }
+    } catch { _ => .None }
+}
+
+priv fn fetch_crypto_spot(base: str, quote: str) -> Option<f64> needs { http.Client } {
+    let u = "https://api.coinbase.com/v2/prices/$base-$quote/spot"
+    let req = http.ClientRequest.get(u)
+        .with_timeout(http.ClientTimeout { connect_ms: 500u64, headers_ms: 850u64, total_ms: 1100u64, idle_ms: 600u64 })
+        .with_max_response_bytes(16_384u64)
+    let resp = try { http.Client.execute(req)? } catch { _ => return .None }
+    if resp.status != 200u16 { return .None }
+    try {
+        let cur = std.json.Cursor.new(resp.body.view_of())
+        let d = cur.field("data")?
+        let amt_s = d.str_or("amount", "")?
+        let v = std.num.parse_f64(amt_s)?
+        if v > 0.0 { .Some(v) } else { .None }
+    } catch { _ => .None }
+}
+
+priv fn fetch_currency_widget(amt: f64, from_c: str, to_c: str) -> str needs { http.Client } {
+    let rate: f64 = 0.0
+    let src_label = "ECB"
+    if is_crypto_code(from_c) && is_fiat_code(to_c) {
+        src_label = "Coinbase"
+        if fetch_crypto_spot(from_c, to_c) is .Some(r) {
+            rate = r
+        } else if to_c != "USD" {
+            if fetch_crypto_spot(from_c, "USD") is .Some(r_usd) {
+                if fetch_fiat_rate("USD", to_c) is .Some((fx, _)) {
+                    rate = r_usd * fx
+                }
+            }
+        }
+    } else if is_fiat_code(from_c) && is_crypto_code(to_c) {
+        src_label = "Coinbase"
+        if fetch_crypto_spot(to_c, from_c) is .Some(r) && r > 0.0 {
+            rate = 1.0 / r
+        }
+    } else if is_fiat_code(from_c) && is_fiat_code(to_c) {
+        if fetch_fiat_rate(from_c, to_c) is .Some((r, dt)) {
+            rate = r
+            if !dt.is_empty() { src_label = "ECB · $dt" }
+        }
+    }
+    if rate <= 0.0 { return "" }
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"type\":\"currency\",\"amount\":${format_f64_clean(amt)},\"from\":")
+    push_json_str(mut out, from_c)
+    out.push_str(",\"to\":")
+    push_json_str(mut out, to_c)
+    out.push_str(",\"rate\":${format_f64_clean(rate)},\"source\":")
+    push_json_str(mut out, src_label)
+    out.push_byte('}')
+    out.to_str() ?? ""
+}
+
+// ---------- Live Dictionary Widget ----------
+
+pub fn extract_define_word(query: str) -> Option<str> {
+    let q = query.trim()
+    while q.ends_with("?") && q.len() > 1u64 { q = q[0u64..q.len() - 1u64].trim() }
+    let lo = lower_ascii(q)
+    let word = ""
+    for pref in ["define ", "definition of ", "definition ", "meaning of "] {
+        if lo.starts_with(pref) && q.len() > pref.len() + 1u64 {
+            word = q[pref.len()..q.len()].trim()
+            break
+        }
+    }
+    if word.is_empty() {
+        for suf in [" definition", " meaning"] {
+            if lo.ends_with(suf) && q.len() > suf.len() + 2u64 {
+                word = q[0u64..q.len() - suf.len()].trim()
+                break
+            }
+        }
+    }
+    if word.is_empty() || word.contains(" ") || word.len() > 36u64 { return .None }
+    // Ensure alphabetic word
+    let wb = std.bytes.of_str(word)
+    for i in 0u64..wb.len() {
+        let c = wb[i]
+        if !is_ascii_alpha(c) && c != '-' { return .None }
+    }
+    .Some(lower_ascii(word))
+}
+
+priv fn fetch_dictionary_widget(word: str) -> str needs { http.Client } {
+    let u = "https://api.dictionaryapi.dev/api/v2/entries/en/${url_encode(word)}"
+    let req = http.ClientRequest.get(u)
+        .with_timeout(http.ClientTimeout { connect_ms: 500u64, headers_ms: 850u64, total_ms: 1100u64, idle_ms: 600u64 })
+        .with_max_response_bytes(65_536u64)
+    let resp = try { http.Client.execute(req)? } catch { _ => return "" }
+    if resp.status != 200u16 { return "" }
+    try {
+        let cur = std.json.Cursor.new(resp.body.view_of())
+        let entry = cur.index(0u64)?
+        let w = entry.str_or("word", word)?
+        let phon = entry.str_or("phonetic", "")?
+        let audio = ""
+        if entry.opt_field("phonetics")? is .Some(pa) {
+            let p_iter = pa
+            while p_iter.next_elem()? is .Some(ph) {
+                if phon.is_empty() { phon = ph.str_or("text", "")? }
+                if audio.is_empty() { audio = ph.str_or("audio", "")? }
+            }
+        }
+        let out = std.bytes.Bytes.with_capacity(1024u64)
+        out.push_str("{\"type\":\"dictionary\",\"word\":")
+        push_json_str(mut out, w)
+        out.push_str(",\"phonetic\":")
+        push_json_str(mut out, phon)
+        out.push_str(",\"audio\":")
+        push_json_str(mut out, audio)
+        out.push_str(",\"meanings\":[")
+        let m_arr = entry.field("meanings")?
+        let m_cnt: u64 = 0u64
+        while m_arr.next_elem()? is .Some(m) {
+            if m_cnt >= 3u64 { break }
+            if m_cnt > 0u64 { out.push_byte(',') }
+            let pos_s = m.str_or("partOfSpeech", "")?
+            out.push_str("{\"pos\":")
+            push_json_str(mut out, pos_s)
+            out.push_str(",\"defs\":[")
+            let d_arr = m.field("definitions")?
+            let d_cnt: u64 = 0u64
+            while d_arr.next_elem()? is .Some(d) {
+                if d_cnt >= 2u64 { break }
+                if d_cnt > 0u64 { out.push_byte(',') }
+                push_json_str(mut out, d.str_or("definition", "")?)
+                d_cnt += 1u64
+            }
+            out.push_str("],\"syns\":[")
+            if m.opt_field("synonyms")? is .Some(sa) {
+                let s_iter = sa
+                let s_cnt: u64 = 0u64
+                while s_iter.next_elem()? is .Some(sy) {
+                    if s_cnt >= 5u64 { break }
+                    if s_cnt > 0u64 { out.push_byte(',') }
+                    push_json_str(mut out, sy.as_str()?)
+                    s_cnt += 1u64
+                }
+            }
+            out.push_str("]}")
+            m_cnt += 1u64
+        }
+        out.push_str("]}")
+        if m_cnt == 0u64 { "" } else { out.to_str() ?? "" }
+    } catch { _ => "" }
+}
+
+/// Top-level live widget resolver (checks fast local widgets first, then RAM cache, then fetches live API).
+pub fn resolve_live_widget(
+    query: str,
+    cache: std.sync.Shared<std.sync.Mutex<CacheStore>>,
+    now_s: i64,
+) -> str needs { http.Client } {
+    let local = evaluate_local_widget(query)
+    if !local.is_empty() { return local }
+
+    // Weather
+    if extract_weather_city(query) is .Some(city) {
+        let wkey = "wx:${normalize_city_key(city)}"
+        if std.sync.Shared.with_mutex(cache, { c => c.get_widget(wkey, now_s) }) is .Some(hit) {
+            return hit
+        }
+        let fetched = fetch_weather_widget(city)
+        if !fetched.is_empty() {
+            std.sync.Shared.with_mutex(cache, { mut c => c.put_widget(wkey, fetched.clone(), now_s, 600i64) })
+        }
+        return fetched
+    }
+
+    // Currency & Crypto
+    if parse_currency_query(query) is .Some((amt, from_c, to_c)) {
+        let wkey = "fx:$from_c:$to_c"
+        if std.sync.Shared.with_mutex(cache, { c => c.get_widget(wkey, now_s) }) is .Some(hit) {
+            // Re-stamp requested `amount` on cached rate JSON cleanly
+            if try { std.json.Cursor.new(std.bytes.of_str(hit).view_of()).f64_or("rate", 0.0)? } is .Ok(rate) {
+                if rate > 0.0 {
+                    let src = try { std.json.Cursor.new(std.bytes.of_str(hit).view_of()).str_or("source", "ECB")? } catch { _ => "ECB" }
+                    let out = std.bytes.Bytes.with_capacity(256u64)
+                    out.push_str("{\"type\":\"currency\",\"amount\":${format_f64_clean(amt)},\"from\":")
+                    push_json_str(mut out, from_c)
+                    out.push_str(",\"to\":")
+                    push_json_str(mut out, to_c)
+                    out.push_str(",\"rate\":${format_f64_clean(rate)},\"source\":")
+                    push_json_str(mut out, src)
+                    out.push_byte('}')
+                    return out.to_str() ?? hit
+                }
+            }
+            return hit
+        }
+        let fetched = fetch_currency_widget(amt, from_c, to_c)
+        if !fetched.is_empty() {
+            std.sync.Shared.with_mutex(cache, { mut c => c.put_widget(wkey, fetched.clone(), now_s, 1800i64) })
+        }
+        return fetched
+    }
+
+    // Dictionary
+    if extract_define_word(query) is .Some(word) {
+        let wkey = "dict:$word"
+        if std.sync.Shared.with_mutex(cache, { c => c.get_widget(wkey, now_s) }) is .Some(hit) {
+            return hit
+        }
+        let fetched = fetch_dictionary_widget(word)
+        if !fetched.is_empty() {
+            std.sync.Shared.with_mutex(cache, { mut c => c.put_widget(wkey, fetched.clone(), now_s, 86400i64) })
+        }
+        return fetched
+    }
+
+    ""
+}

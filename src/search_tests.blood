@@ -361,3 +361,34 @@ test "v0.2.1 masked LLM API key preservation, self-healing, page prose, and tele
     assert pretty_d == "Dec 27, 2026"
     assert sort_k == 20261227u32
 }
+
+test "v0.4.0 widgets: weather, currency, dictionary, clock, timer, color, and cron" {
+    assert extract_weather_city("Weather kraków") is .Some(c1) && c1 == "kraków"
+    assert extract_weather_city("pogoda") is .Some(c2) && c2 == "Kraków"
+    assert extract_weather_city("tokyo weather") is .Some(c3) && c3 == "tokyo"
+    assert extract_weather_city("what is cilium ebpf").is_none()
+
+    assert parse_currency_query("100 usd to pln") is .Some((a1, f1, t1)) && a1 == 100.0 && f1 == "USD" && t1 == "PLN"
+    assert parse_currency_query("btc price") is .Some((a2, f2, t2)) && a2 == 1.0 && f2 == "BTC" && t2 == "USD"
+    assert parse_currency_query("50 eur pln") is .Some((a3, f3, t3)) && a3 == 50.0 && f3 == "EUR" && t3 == "PLN"
+
+    assert extract_define_word("define ephemeral") is .Some(w1) && w1 == "ephemeral"
+    assert extract_define_word("ubiquitous meaning") is .Some(w2) && w2 == "ubiquitous"
+
+    let clk = evaluate_local_widget("time in tokyo")
+    assert clk.contains("\"type\":\"clock\"") && clk.contains("Asia/Tokyo")
+
+    let tmr = evaluate_local_widget("timer 5m")
+    assert tmr.contains("\"type\":\"timer\"") && tmr.contains("\"seconds\":300")
+
+    let sw = evaluate_local_widget("stopwatch")
+    assert sw.contains("\"mode\":\"stopwatch\"")
+
+    let col = evaluate_local_widget("color picker")
+    assert col.contains("\"type\":\"color\"")
+
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let cr = evaluate_instant_answers(SearchQuery { raw: "cron 0 */6 * * *", clean: "cron 0 */6 * * *" })
+        assert cr.len() == 1u64 && cr[0].answer == "Every 6 hours at minute 0"
+    }
+}

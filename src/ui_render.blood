@@ -27,7 +27,7 @@ priv fn push_doc_head(mut b: std.bytes.Bytes, title: str, theme: str, instance_n
     b.push_str("<link rel=\"search\" type=\"application/opensearchdescription+xml\" title=\"")
     push_html_escaped(mut b, instance_name)
     b.push_str("\" href=\"/opensearch.xml\">")
-    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css?v=0.3.3\" fetchpriority=\"high\">")
+    b.push_str("<link rel=\"stylesheet\" href=\"/static/app.css?v=0.4.0\" fetchpriority=\"high\">")
     b.push_str("<script>try{var t=localStorage.getItem('search_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>")
     b.push_str("</head><body><div id=\"load-bar\" class=\"load-bar\"></div>")
 }
@@ -131,7 +131,7 @@ priv fn push_modals(mut b: std.bytes.Bytes) {
     // Lightbox (with visible close button for touch devices)
     b.push_str("<div id=\"lightbox\" class=\"lightbox\"><button id=\"lb-close\" class=\"icon-btn lb-close\" type=\"button\" aria-label=\"Close\">$ICON_CLEAR</button><img id=\"lb-img\" alt=\"\"><div class=\"lightbox-bar\"><span id=\"lb-title\"></span><a id=\"lb-page\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Page</a><a id=\"lb-raw\" class=\"btn\" target=\"_blank\" rel=\"noopener\">Image</a></div></div>")
 
-    b.push_str("<script src=\"/static/app.js?v=0.3.3\" defer></script></body></html>")
+    b.push_str("<script src=\"/static/app.js?v=0.4.0\" defer></script></body></html>")
 }
 
 /// Serene, uncluttered home page.
@@ -181,6 +181,7 @@ pub fn render_search_shell_html(
     cfg: BootConfig,
     q: SearchQuery,
     instant_answers: [InstantAnswer],
+    local_widget_json: str,
     initial_resp: Option<SearchResponse>,
     settings: AppSettings,
     lenses: [Lens],
@@ -285,6 +286,9 @@ pub fn render_search_shell_html(
     let wide = q.category == Category.Images || q.category == Category.Videos || q.category == Category.Map
     b.push_str(if wide { "<main id=\"results-shell\" class=\"results-shell wide\"><div id=\"main-col\">" } else { "<main id=\"results-shell\" class=\"results-shell\"><div id=\"main-col\">" })
 
+    // Dedicated interactive widget slot (Weather, Currency, World Clock, Timer, Dictionary, Color)
+    b.push_str("<div id=\"widget-slot\"></div>")
+
     // Instant local answers rendered server-side in <1ms even on cold searches!
     b.push_str("<div id=\"instant-slot\">")
     for ans in instant_answers {
@@ -371,6 +375,11 @@ pub fn render_search_shell_html(
     b.push_str(",lens:")
     push_json_str(mut b, q.lens)
     b.push_str(",page:${q.page},new_tab:${settings.results_new_tab},show_engines:${settings.show_engine_badges}};")
+    if !local_widget_json.is_empty() {
+        b.push_str("window.__LOCAL_WIDGET__=")
+        b.push_str(local_widget_json.replace("</", "<\\/"))
+        b.push_byte(';')
+    }
     if initial_resp is .Some(resp) {
         let j = render_rich_api_json(cfg, resp).replace("</", "<\\/")
         b.push_str("window.__INITIAL_DATA__=")
@@ -437,7 +446,13 @@ pub fn render_rich_api_json(cfg: BootConfig, resp: SearchResponse) -> str {
     push_json_str(mut b, resp.sid)
     b.push_str(",\"category\":")
     push_json_str(mut b, resp.category.as_str())
-    b.push_str(",\"total_ms\":${resp.total_ms},\"auto_ai\":${resp.auto_ai},\"results\":[")
+    b.push_str(",\"total_ms\":${resp.total_ms},\"auto_ai\":${resp.auto_ai},\"widget\":")
+    if !resp.widget_json.is_empty() {
+        b.push_str(resp.widget_json)
+    } else {
+        b.push_str("null")
+    }
+    b.push_str(",\"results\":[")
     for i in 0u64..resp.results.len() {
         if i > 0u64 { b.push_byte(',') }
         push_rich_result_json(mut b, cfg.secret, resp.results[i])

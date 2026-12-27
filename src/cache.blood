@@ -17,6 +17,11 @@ pub struct CachedBlob {
     pub body: Vec<u8>
 }
 
+pub struct CachedWidget {
+    pub expires_s: i64
+    pub json: str
+}
+
 pub struct CacheStore {
     pub max_searches: u64
     pub ttl_s: i64
@@ -24,6 +29,7 @@ pub struct CacheStore {
     pub by_sid: Map<str, str>
     pub suggests: Map<str, CachedSuggest>
     pub favicons: Map<str, CachedBlob>
+    pub widgets: Map<str, CachedWidget>
 }
 
 pub fn CacheStore.new(max_searches: u64, ttl_s: i64) -> CacheStore {
@@ -34,6 +40,7 @@ pub fn CacheStore.new(max_searches: u64, ttl_s: i64) -> CacheStore {
         by_sid: Map.new<str, str>(),
         suggests: Map.new<str, CachedSuggest>(),
         favicons: Map.new<str, CachedBlob>(),
+        widgets: Map.new<str, CachedWidget>(),
     }
 }
 
@@ -104,10 +111,28 @@ pub fn CacheStore.get_suggest(mut c: CacheStore, key: str, now_s: i64) -> Option
 }
 
 pub fn CacheStore.put_suggest(mut c: CacheStore, key: str, items: Vec<str>, now_s: i64) {
-    if c.suggests.len() >= 1024u64 {
+    if c.suggests.len() >= 2048u64 {
         c.suggests = Map.new<str, CachedSuggest>()
     }
-    c.suggests.insert(key.clone(), CachedSuggest { expires_s: now_s + 900i64, items: items.clone() })
+    c.suggests.insert(key.clone(), CachedSuggest { expires_s: now_s + 1800i64, items: items.clone() })
+}
+
+pub fn CacheStore.get_widget(mut c: CacheStore, key: str, now_s: i64) -> Option<str> {
+    match c.widgets.get_view(key) {
+        .Some(e) => {
+            if now_s <= e.expires_s { return .Some(e.json.clone()) }
+        }
+        .None => return .None
+    }
+    let _ = c.widgets.remove(key)
+    .None
+}
+
+pub fn CacheStore.put_widget(mut c: CacheStore, key: str, json: str, now_s: i64, ttl_s: i64) {
+    if c.widgets.len() >= 512u64 {
+        c.widgets = Map.new<str, CachedWidget>()
+    }
+    c.widgets.insert(key.clone(), CachedWidget { expires_s: now_s + ttl_s, json: json.clone() })
 }
 
 pub fn CacheStore.get_favicon(mut c: CacheStore, domain: str, now_s: i64) -> Option<(str, Vec<u8>)> {
